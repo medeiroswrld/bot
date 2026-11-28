@@ -1378,3 +1378,51 @@ html .introjs-dark {
   background: var(--border); color: var(--text-secondary);
   text-transform: uppercase;
 }
+
+/* ══════════════════════════════════════════
+   CELULAR — Leads e Conversas
+   ══════════════════════════════════════════ */
+@media (max-width: 768px) {
+
+  /* ── Tabela de leads vira CARTÃO ──────────────────────────────────────────
+     Cinco colunas num telefone de 390px dão ~70px cada: o nome quebra letra a
+     letra e a cidade some embaixo do status. Em vez de encolher, cada linha
+     vira um cartão com os campos empilhados e rotulados.
+     O rótulo sai do `data-label` do <td>, então ninguém precisa manter uma
+     segunda cópia do cabeçalho em HTML — mudou o <th>, muda aqui junto. */
+  .leads-container { overflow: visible !important; }
+  .modern-table thead { display: none; }
+  .modern-table, .modern-table tbody, .modern-table tr, .modern-table td {
+    display: block; width: auto; max-width: 100%; box-sizing: border-box;
+  }
+  .modern-table tr {
+    border-bottom: 1px solid var(--border);
+    padding: 12px 14px;
+  }
+  .modern-table tr:last-child { border-bottom: none; }
+  .modern-table td { padding: 5px 0; border: none; overflow-wrap: anywhere; }
+  /* Rótulo EM CIMA, valor embaixo — e não lado a lado.
+     Lado a lado com `space-between` o valor é um nó de texto solto: vira item
+     de flex anônimo, não aceita `min-width: 0`, não encolhe, e foi empurrado
+     pra fora da tela (conferido num render de 390px: "Toyota C…" cortado na
+     borda e barra de rolagem horizontal na página).
+     Empilhado não tem esse problema, e ainda sobra largura pro valor inteiro. */
+  .modern-table td::before {
+    content: attr(data-label);
+    display: block; margin-bottom: 1px;
+    font-size: 0.66rem; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase; color: var(--text-secondary);
+  }
+  /* A primeira célula é o nome + telefone + avatar: é o título do cartão, não
+     um par rótulo/valor. Ocupa a linha inteira e não ganha rótulo. */
+  .modern-table td:first-child { padding-bottom: 10px; }
+  .modern-table td:first-child::before { content: none; }
+  .modern-table tr:hover td { background: transparent; }
+
+  /* ── Cabeçalho da conversa ────────────────────────────────────────────────
+     Até quatro botões, três deles com texto ("Assumir conversa", "Devolver pro
+     bot", "Encerrar"). Numa tela de 390px a fileira estourava e o último saía
+     pela borda — o mesmo defeito que o card do estoque tinha. */
+  .conv-acoes { flex-wrap: wrap; justify-content: flex-end; }
+  .conv-acoes button { flex: 0 0 auto; }
+}

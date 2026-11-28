@@ -390,9 +390,9 @@ const Leads = () => {
                                                 </div>
                                             </div>
                                         </td>
-                                        <td><span className="lead-car">{lead.car}</span></td>
-                                        <td>{lead.city}</td>
-                                        <td>
+                                        <td data-label="Interesse"><span className="lead-car">{lead.car}</span></td>
+                                        <td data-label="Cidade">{lead.city}</td>
+                                        <td data-label="Status">
                                             <select value={lead.status} onChange={e => handleStatusChange(lead.id, e.target.value)}
                                                 style={{ background: s.bg, color: s.color, border: 'none', padding: '0.35rem 0.75rem', borderRadius: 20, fontWeight: 600, fontSize: '0.8rem', cursor: 'pointer' }}>
                                                 {Object.entries(STATUS_MAP).map(([key, val]) => (
@@ -400,7 +400,7 @@ const Leads = () => {
                                                 ))}
                                             </select>
                                         </td>
-                                        <td>
+                                        <td data-label="Ações">
                                             <div className="table-actions">
                                                 <button className="action-icon-btn" onClick={() => setSelectedLead(lead)} title="Ver detalhes"><Users size={16} /></button>
                                                 <button className="action-icon-btn whatsapp" title="Enviar mensagem" onClick={() => addToast('Simulação: Abrindo WhatsApp...', 'info')}><MessageSquare size={16} /></button>

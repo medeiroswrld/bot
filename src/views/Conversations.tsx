@@ -2150,7 +2150,7 @@ export default function Conversations() {
                 </label>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div className="conv-acoes" style={{ display: 'flex', gap: 8 }}>
               {/* "Assumir" aparece para bot e pending; "Devolver" aparece para human e pending.
                   Encerrada não mostra nenhum dos dois: ali a única ação que faz
                   sentido é reabrir. */}
