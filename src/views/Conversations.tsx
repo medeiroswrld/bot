@@ -706,6 +706,10 @@ export default function Conversations() {
   const emojiRef         = useRef<HTMLDivElement>(null);
   const conversationsRef = useRef<Conversation[]>([]);
   const selectedIdRef    = useRef<string | null>(null);
+  // Mensagens já carregadas, por conversa. `useRef` e não `useState`: isto não
+  // pinta nada sozinho, só evita a ida ao servidor — guardar em estado faria
+  // a tela re-renderizar a cada conversa visitada, sem nenhum ganho.
+  const msgCache         = useRef<Map<string, Message[]>>(new Map());
   // AudioContext criado na primeira interação do usuário para respeitar política de autoplay
   const audioCtxRef      = useRef<AudioContext | null>(null);
   const supabaseUrl      = import.meta.env.VITE_SUPABASE_URL as string;
@@ -1279,18 +1283,39 @@ export default function Conversations() {
     setLastMessages(map);
   }, []);
 
+  /**
+   * Últimas mensagens da conversa.
+   *
+   * `limit` + ordem DESC e depois invertida: antes vinha a conversa INTEIRA,
+   * sem teto. A média é de 19 mensagens, mas existem 120 conversas com mais de
+   * 50 e uma com 308 — e é justamente a conversa grande, a do cliente mais
+   * trabalhado, que demorava mais pra abrir.
+   *
+   * 100 cobre o 95º percentil (71) com folga. Quem precisar do começo de uma
+   * conversa de 308 ainda tem a busca por texto.
+   *
+   * NÃO liga o spinner: quem decide isso é o efeito de seleção, que sabe se já
+   * existe algo em cache pra mostrar enquanto esta consulta anda.
+   */
   const fetchMessages = useCallback(async (convId: string, signal?: AbortSignal) => {
-    setMsgLoading(true);
     try {
       let query = supabaseTyped
         .from('messages')
-        .select('*')
+        .select('id, conversation_id, role, content, wa_message_id, created_at, transcribed_from_audio, wa_status, wa_error, campaign_id, envio_ativo')
         .eq('conversation_id', convId)
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: false })
+        .limit(100);
       if (signal) query = query.abortSignal(signal);
       const { data } = await query;
       if (signal?.aborted) return;
-      setMessages(data ?? []);
+      // Pelo `unknown`: `database.types.ts` está desatualizado e não conhece
+      // `wa_error`, então nomear as colunas (em vez de `*`) faz o tipo gerado
+      // reclamar. Mesma dívida dos outros casts deste arquivo.
+      const lista = ((data ?? []) as unknown as Message[]).slice().reverse();
+      msgCache.current.set(convId, lista);
+      // Só pinta se a conversa ainda é a aberta: numa troca rápida, a resposta
+      // da anterior chegaria depois e jogaria as mensagens erradas na tela.
+      if (selectedIdRef.current === convId) setMessages(lista);
     } catch (e) {
       if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') return;
       console.error('[Conversations] fetchMessages:', e);
@@ -1333,13 +1358,55 @@ export default function Conversations() {
     if (conversations.length) fetchLastMessages(conversations.map((c) => c.id));
   }, [conversations.length, fetchLastMessages]);
 
+  /**
+   * Abrir uma conversa mostra o que já se tem, NA HORA.
+   *
+   * Antes, todo clique fazia: apaga a tela -> liga o spinner -> espera a ida
+   * ao servidor -> pinta. Mesmo rápida, a ida custa uns 150-300ms, e nesse
+   * tempo o painel ficava em branco. É isso que parecia travada — não era
+   * volume de dado (a média é 19 mensagens e o índice por conversa existe).
+   *
+   * Agora: se a conversa já foi aberta nesta sessão, as mensagens aparecem no
+   * mesmo quadro, sem spinner, e a consulta roda ATRÁS só pra atualizar. O
+   * spinner só sobra pra primeira abertura, que é a única vez em que
+   * realmente não há o que mostrar.
+   */
   useEffect(() => {
     selectedIdRef.current = selectedId;
-    if (!selectedId) { setMessages([]); return; }
+    if (!selectedId) { setMessages([]); setMsgLoading(false); return; }
+
+    const emCache = msgCache.current.get(selectedId);
+    if (emCache) {
+      setMessages(emCache);
+      setMsgLoading(false);
+    } else {
+      setMessages([]);
+      setMsgLoading(true);
+    }
+
     const controller = new AbortController();
     fetchMessages(selectedId, controller.signal);
     return () => controller.abort();
   }, [selectedId, fetchMessages]);
+
+  /**
+   * Mantém o cache em dia com o que está na tela.
+   *
+   * Pega de graça tudo que mexe em `messages` sem passar pelo fetch: mensagem
+   * nova do realtime, visto de entregue/lido, e o envio otimista do atendente.
+   * Sem isto, voltar pra uma conversa mostraria a versão velha por um quadro.
+   */
+  useEffect(() => {
+    if (!selectedId || !messages.length) return;
+    msgCache.current.set(selectedId, messages);
+    // Teto de memória: 40 conversas. `Map` mantém a ordem de inserção, então
+    // a primeira chave é a mais antiga. Sem teto, um dia de uso pesado
+    // guardaria as 1211 conversas da loja na memória do navegador.
+    if (msgCache.current.size > 40) {
+      const maisAntiga = msgCache.current.keys().next().value;
+      if (maisAntiga && maisAntiga !== selectedId) msgCache.current.delete(maisAntiga);
+    }
+  }, [selectedId, messages]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
