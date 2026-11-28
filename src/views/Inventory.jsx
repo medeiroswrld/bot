@@ -1577,7 +1577,7 @@ const Inventory = () => {
                                     No lugar do botão de venda entra o de trazer
                                     de volta, que é a única ação que faz sentido. */}
                                 {car.status === 'arquivado' ? (
-                                    <button className="inv-action-btn" onClick={() => arquivarCarro(car.id, false)}
+                                    <button className="inv-action-btn com-texto" onClick={() => arquivarCarro(car.id, false)}
                                         title="Trazer de volta pro estoque, pro site e pro bot"
                                         style={{ color: '#059669', fontWeight: 600 }}>
                                         <ArchiveRestore size={16} /> Desarquivar

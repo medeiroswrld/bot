@@ -498,8 +498,11 @@
   font-size: 0.8rem; color: var(--text-secondary);
 }
 .inv-card-specs span { display: flex; align-items: center; gap: 4px; }
+/* `flex-wrap` é a rede de segurança: com seis botões a lixeira ficava cortada
+   na borda do card, e sem wrap qualquer botão novo corta o seguinte de novo.
+   Assim o que não couber desce pra segunda linha em vez de sumir. */
 .inv-card-actions {
-  display: flex; gap: 6px;
+  display: flex; gap: 5px; flex-wrap: wrap;
   border-top: 1px solid var(--border); padding-top: 12px;
   align-items: center;
 }
@@ -509,9 +512,18 @@
   border-radius: var(--r-sm);
   background: var(--input-bg); color: var(--text-secondary);
   transition: background var(--t-fast), color var(--t-fast);
-  padding: 0 10px; font-size: 0.78rem; font-weight: 500;
+  /* Aperto só nos de ÍCONE: são cinco, e 2px em cada um devolvem os ~20px que
+     faltavam pra fileira caber. O de texto mantém o respiro, abaixo. */
+  padding: 0 8px; font-size: 0.78rem; font-weight: 500;
   border: none; cursor: pointer;
+  flex: 0 0 auto;
 }
+/* Botão com texto ("Vender", "Desarquivar") precisa de mais lateral que um
+   ícone. Por classe, e não por `:has(svg + *)`: ali o texto é nó de texto, não
+   elemento, e o seletor não casaria — falharia calado, que é o pior jeito de
+   uma regra de CSS errar. */
+.inv-action-btn.sell,
+.inv-action-btn.com-texto { padding: 0 12px; min-width: 0; }
 .inv-action-btn:hover { background: var(--border); color: var(--text-primary); }
 /* Laranja, nao verde. Verde e cor de ESTADO ("vendido", "disponivel") e o
    botao ficava parecendo um selo dizendo que o carro ja tinha sido vendido —
