@@ -1572,6 +1572,23 @@ const Inventory = () => {
                                     </div>
                                 );
                             })()}
+                            {/* Placa no card, pra equipe bater o carro do pátio com
+                                o do sistema sem abrir o cadastro.
+                                AQUI e não na descrição: a descrição é publicada no
+                                site e lida pelo bot pro cliente. Esta linha é só de
+                                quem está logado. */}
+                            {car.plate && (
+                                <div style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: 5, marginTop: 6,
+                                    padding: '2px 8px', borderRadius: 5,
+                                    border: '1px solid var(--border)', background: 'var(--input-bg)',
+                                    fontSize: '0.74rem', fontWeight: 700, letterSpacing: '.06em',
+                                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                    color: 'var(--text-secondary)',
+                                }}>
+                                    {car.plate}
+                                </div>
+                            )}
                             <div className="inv-card-actions">
                                 {/* Arquivado não se vende: ele não está no pátio.
                                     No lugar do botão de venda entra o de trazer
