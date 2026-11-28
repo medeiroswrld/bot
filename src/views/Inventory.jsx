@@ -153,7 +153,16 @@ const ConsultaPlacaModal = ({ onClose, onAdicionar }) => {
                         <button className="btn-primary" onClick={() => onAdicionar({
                             brand: dados.marca || '', model: dados.modelo || '',
                             year: dados.ano || '', color: dados.cor || '',
-                            fuel: dados.combustivel || 'Flex', placa: dados.placa,
+                            // `placa` (o que foi DIGITADO), não `dados.placa`: a
+                            // resposta da consulta não traz esse campo — ela
+                            // devolve marca, modelo, ano, cor, chassi e mais, mas
+                            // nunca a placa, que o chamador já conhece.
+                            // Com `dados.placa` ia `undefined`, o formulário abria
+                            // com o campo vazio e o carro era salvo SEM PLACA, em
+                            // silêncio. Foi o que aconteceu com 5 carros entre
+                            // 10/11 e 28/11, todos cadastrados 0-1 min depois da
+                            // consulta que tinha a placa na mão.
+                            fuel: dados.combustivel || 'Flex', placa,
                             vehicle_type: dados.tipo || 'carro',
                             model_year: dados.ano_modelo || '', chassi: dados.chassi || '',
                         })}>
