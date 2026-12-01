@@ -559,7 +559,7 @@ export async function sendMessageComId(
   phoneNumberId?: string,
   token?: string,
   log?: Logger,
-): Promise<{ ok: boolean; wamid: string | null }> {
+): Promise<{ ok: boolean; wamid: string | null; erro?: string }> {
   const l = log ?? logger;
   const provider = Deno.env.get('WHATSAPP_PROVIDER') ?? 'cloud';
   const tk       = (token ?? Deno.env.get('WHATSAPP_TOKEN') ?? '').trim();
@@ -579,7 +579,7 @@ async function sendCloud(
   token: string,
   phoneNumberId?: string,
   log?: Logger,
-): Promise<{ ok: boolean; wamid: string | null }> {
+): Promise<{ ok: boolean; wamid: string | null; erro?: string }> {
   const l = log ?? logger;
 
   // SEM fallback para `WHATSAPP_PHONE_NUMBER_ID`.
@@ -604,26 +604,65 @@ async function sendCloud(
     return { ok: false, wamid: null };
   }
 
-  const res = await fetch(`https://graph.facebook.com/v20.0/${pid}/messages`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to,
-      type: 'text',
-      text: { body: text },
-    }),
+  /**
+   * UMA retentativa em falha passageira da Meta.
+   *
+   * POR QUE (queimou em 01/12): entre 13:33 e 13:37 a Graph API devolveu
+   * HTTP 500 com `(#131000) Something went wrong` — erro genérico do lado
+   * DELES, que a própria documentação manda repetir. Seis mensagens do
+   * atendente morreram nesses quatro minutos; às 13:41 tudo voltou sozinho.
+   *
+   * Sem retentativa, quem repete é a PESSOA: o vendedor vê o aviso, digita de
+   * novo, e aí sim nasce a duplicata. Na conversa da Bia a mesma frase saiu às
+   * 13:36 e às 13:37 por isso.
+   *
+   * Só UMA, e só em 5xx ou 131000. Erro definitivo (número inválido, janela
+   * fechada, template recusado) volta na hora: repetir não muda o veredito e
+   * só gasta o limite da loja.
+   *
+   * O risco de duplicar existe — a Meta não tem chave de idempotência pra
+   * mensagem, então um 500 que na verdade entregou geraria duas. Aceito
+   * porque o modo de falha atual JÁ duplica, com a diferença de que também
+   * perde tempo do vendedor e a mensagem às vezes some de vez.
+   */
+  const corpoEnvio = JSON.stringify({
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'text',
+    text: { body: text },
   });
 
-  if (!res.ok) {
-    const body = await res.text();
-    l.error('falha ao enviar', { action: 'sendCloud', to, status: res.status, body });
-    return { ok: false, wamid: null };
+  let res: Response | null = null;
+  let ultimoCorpo = '';
+
+  for (let tentativa = 1; tentativa <= 2; tentativa++) {
+    res = await fetch(`https://graph.facebook.com/v20.0/${pid}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: corpoEnvio,
+    });
+
+    if (res.ok) break;
+
+    ultimoCorpo = await res.text();
+    const passageiro = res.status >= 500 || ultimoCorpo.includes('131000');
+
+    if (!passageiro || tentativa === 2) {
+      l.error('falha ao enviar', {
+        action: 'sendCloud', to, status: res.status, body: ultimoCorpo,
+        tentativas: tentativa,
+      });
+      return { ok: false, wamid: null, erro: ultimoCorpo };
+    }
+
+    l.warn('falha passageira da Meta — repetindo', {
+      action: 'sendCloud', to, status: res.status, tentativa,
+    });
+    await new Promise((r) => setTimeout(r, 900));
   }
+
+  if (!res || !res.ok) return { ok: false, wamid: null, erro: ultimoCorpo };
 
   // A resposta traz messages[0].id — o wamid que os webhooks de status usam.
   let wamid: string | null = null;

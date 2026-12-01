@@ -1,10 +1,29 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
-import { sendMessage, sendImage, sendVideo, resolveWhatsAppToken } from '../_shared/whatsapp.ts';
+import { sendMessageComId, sendImage, sendVideo, resolveWhatsAppToken } from '../_shared/whatsapp.ts';
 import { enviarSocial, enviarImagemSocial, enviarVideoSocial } from '../_shared/social.ts';
 import { paraEnvio } from '../_shared/imagemUrl.ts';
 import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { buildCors } from '../_shared/cors.ts';
+
+/**
+ * Traduz a recusa da Meta para uma frase que diga o que fazer.
+ *
+ * O aviso antigo era sempre "Verifique a conexão do WhatsApp da loja" — e em
+ * 01/12 isso apontou pra direção errada: a conexão estava boa, a Meta é que
+ * teve quatro minutos de instabilidade. Diagnóstico falso custa mais caro que
+ * nenhum diagnóstico, porque manda mexer no que estava certo.
+ */
+function descreverFalha(erro?: string): string {
+  const e = String(erro ?? '');
+  if (e.includes('131000')) return 'A Meta recusou com erro temporário (131000). Já tentei de novo. Espere um minuto e reenvie.';
+  if (e.includes('131047')) return 'Passaram 24h desde a última mensagem do cliente. Só template aprovado chega agora.';
+  if (e.includes('131042')) return 'Problema de pagamento na conta WhatsApp Business — confira a forma de pagamento no Meta Business.';
+  if (e.includes('131026')) return 'Número não recebe WhatsApp.';
+  if (e.includes('130429') || e.includes('131048')) return 'Limite de envio da Meta atingido. Aguarde e reenvie.';
+  if (e.includes('190') || e.toLowerCase().includes('token')) return 'A conexão do WhatsApp da loja expirou — reconecte em Configurações.';
+  return 'Não foi possível entregar. A Meta não explicou o motivo; tente reenviar.';
+}
 import { maskPhone } from '../_shared/maskPII.ts';
 
 serve(async (req) => {
@@ -96,12 +115,26 @@ serve(async (req) => {
     tokenSocial = String(tk ?? '');
   }
 
-  /** Envia texto no canal certo. */
-  const enviarTexto = async (destino: string, texto: string, pid: string, tokenWa: string) => {
-    if (!ehSocial) return await sendMessage(destino, texto, pid || undefined, tokenWa);
+  /**
+   * Envia texto no canal certo, devolvendo o que a Meta respondeu.
+   *
+   * POR QUE (queimou em 01/12): o erro gravado na mensagem era sempre
+   * "Não foi possível entregar. Verifique a conexão do WhatsApp da loja." —
+   * texto NOSSO, não da Meta. A conexão estava perfeita: a Meta devolvia
+   * `(#131000) Something went wrong` por quatro minutos.
+   *
+   * O aviso genérico não só escondeu a causa como apontou pra direção errada:
+   * manda conferir a conexão de um número que estava funcionando, enquanto o
+   * bot entregava normalmente por ele.
+   */
+  const enviarTextoComErro = async (destino: string, texto: string, pid: string, tokenWa: string) => {
+    if (!ehSocial) {
+      const r = await sendMessageComId(destino, texto, pid || undefined, tokenWa);
+      return { ok: r.ok, erro: r.erro };
+    }
     const r = await enviarSocial(contaSocial, destino, texto, tokenSocial, canal as 'instagram' | 'messenger');
     if (!r.ok) console.error('[SAM] falha no envio social:', r.erro);
-    return r.ok;
+    return { ok: r.ok, erro: r.erro };
   };
 
   /** Envia imagem no canal certo, redimensionada para envio.
@@ -156,12 +189,13 @@ serve(async (req) => {
     // A ficha tambem registra se chegou. Antes o insert era incondicional, e
     // era por isso que so a FOTO sumia visivelmente: a foto so e gravada em
     // caso de sucesso, o texto era gravado sempre.
-    const fichaOk = await enviarTexto(fone, ficha, pid, tk);
+    const envioFicha = await enviarTextoComErro(fone, ficha, pid, tk);
+    const fichaOk = envioFicha.ok;
     await userClient.from('messages').insert({
       conversation_id, role: 'agent', content: ficha,
       ...(fichaOk ? {} : {
         wa_status: 'failed',
-        wa_error: 'Não foi possível entregar. Verifique a conexão do WhatsApp da loja.',
+        wa_error: descreverFalha(envioFicha.erro),
       }),
     });
 
@@ -249,9 +283,10 @@ serve(async (req) => {
   const phoneNumberId = String((conv as { phone_number_id?: string | null }).phone_number_id || settings?.whatsapp_phone_number_id || '');
   const token = await resolveWhatsAppToken(adminClient, conv.user_id);
 
-  const sent = await enviarTexto(conv.customer_phone as string, text.trim(), phoneNumberId, token);
+  const envio = await enviarTextoComErro(conv.customer_phone as string, text.trim(), phoneNumberId, token);
+  const sent = envio.ok;
   if (!sent) {
-    console.error(`[SAM] Falha ao enviar WhatsApp para ${maskPhone(conv.customer_phone as string)}`);
+    console.error(`[SAM] Falha ao enviar WhatsApp para ${maskPhone(conv.customer_phone as string)}: ${envio.erro ?? 'sem detalhe'}`);
 
     // Marca a mensagem como NAO ENTREGUE.
     //
@@ -266,7 +301,7 @@ serve(async (req) => {
       .from('messages')
       .update({
         wa_status: 'failed',
-        wa_error: 'Não foi possível entregar. Verifique a conexão do WhatsApp da loja.',
+        wa_error: descreverFalha(envio.erro),
       })
       .eq('id', msg.id);
   }
