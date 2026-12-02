@@ -7,6 +7,10 @@ import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { maskName } from '../_shared/maskPII.ts';
 import { withRequest, type Logger } from '../_shared/logger.ts';
 import { botPodeResponder, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
+import {
+  soDigitos, cpfValido, mascararCpf, parseDataNascimento, idadeEm, normalizarEmail, normalizarUf,
+  normalizarPrazos, sexoPeloNome, camposFaltando, perguntaDeAutorizacaoFeita, TEXTO_AUTORIZACAO,
+} from '../_shared/fichaFinanciamento.ts';
 
 // deploy: vendas ETAPA A (consultar_estoque cruza visitas) + fixes agendamento (8380dc1)
 
@@ -47,7 +51,7 @@ interface ClaudeResponse {
  * o handler responde. Foi exatamente esse detalhe que manteve o push do webhook
  * quebrado por semanas.
  */
-function avisarPendente(userId: string, nome: string, motivo: string, convId: string): void {
+function avisarPendente(userId: string, nome: string, motivo: string, convId: string, url = '/conversas'): void {
   try {
     // @ts-ignore — EdgeRuntime é global nas Supabase Edge Functions
     EdgeRuntime.waitUntil(
@@ -61,7 +65,7 @@ function avisarPendente(userId: string, nome: string, motivo: string, convId: st
           user_id: userId,
           titulo: `${nome || 'Cliente'} precisa de atendimento`,
           corpo: motivo,
-          url: '/conversas',
+          url,
           // Tag PRÓPRIA, diferente da mensagem comum: um pedido de atendente não
           // pode ser substituído pela notificação da mensagem seguinte.
           tag: `pendente-${convId}`,
@@ -356,6 +360,31 @@ const TOOLS = [
         prazo_meses:    { type: 'integer', description: 'Prazo desejado em meses (ex: 24, 36, 48, 60)' },
       },
       required: ['nome_completo', 'valor_entrada', 'prazo_meses'],
+    },
+  },
+  {
+    name: 'salvar_ficha_financiamento',
+    description:
+      'Salva na ficha de financiamento os dados que o cliente acabou de informar. SÓ use se a seção "Ficha de financiamento" do prompt mandar. '
+      + 'Mande SÓ os campos que o cliente informou agora — a ficha guarda o resto entre as mensagens. '
+      + 'A resposta diz o que ficou inválido (peça de novo ao cliente), o que ainda falta (pergunte, no máximo 2 por mensagem) '
+      + 'e, quando tudo estiver completo, o texto EXATO da autorização para você perguntar. '
+      + 'Depois que o cliente responder à autorização, chame de novo com autorizou=true (sim claro) ou autorizou=false (não ou dúvida).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        nome_completo:   { type: 'string',  description: 'Nome completo, como no documento' },
+        cpf:             { type: 'string',  description: 'CPF como o cliente escreveu' },
+        data_nascimento: { type: 'string',  description: 'Data de nascimento como o cliente escreveu (ex.: 12/03/1990)' },
+        email:           { type: 'string',  description: 'E-mail' },
+        cidade:          { type: 'string',  description: 'Cidade onde o cliente mora' },
+        uf:              { type: 'string',  description: 'Sigla do estado, 2 letras (ex.: SP). Deduza da cidade quando for óbvio' },
+        tem_cnh:         { type: 'boolean', description: 'Se o cliente tem carteira de motorista' },
+        valor_entrada:   { type: 'number',  description: 'Entrada em reais (0 se não vai dar entrada)' },
+        prazos:          { type: 'array', items: { type: 'integer' }, description: 'Prazos em meses que o cliente quer ver. Se ele não souber, mande [36, 48, 60]' },
+        veiculo_id:      { type: 'string',  description: 'ID do carro escolhido (de um consultar_estoque desta resposta)' },
+        autorizou:       { type: 'boolean', description: 'SÓ depois de fazer a pergunta de autorização: true se respondeu sim claramente, false se negou ou ficou em dúvida' },
+      },
     },
   },
   {
@@ -1603,6 +1632,222 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
       .single();
 
     return { sucesso: true, lead_id: newLead?.id, mensagem: 'Dados de financiamento registrados e lead criado.' };
+  }
+
+  // Ficha de financiamento (migration 127). O assistente coleta, uma pessoa
+  // manda pros bancos. Cada envio é consulta paga e análise de crédito de
+  // gente real — então tudo que dá pra conferir é conferido AQUI, com o
+  // cliente ainda na conversa pra corrigir.
+  if (name === 'salvar_ficha_financiamento') {
+    const { data: cfgFicha } = await supabase
+      .from('company_settings')
+      .select('ficha_financiamento_ativa')
+      .eq('user_id', userId)
+      .maybeSingle();
+    // Instagram e Messenger ficam fora: lá não temos o telefone do cliente, e
+    // CPF em DM de rede social é outra conversa de privacidade.
+    if (cfgFicha?.ficha_financiamento_ativa !== true || ctxCanal !== 'whatsapp') {
+      return {
+        disponivel: false,
+        mensagem: 'A ficha de financiamento não está ativa nesta loja. NÃO peça CPF, data de nascimento nem e-mail; siga o fluxo normal de financiamento.',
+      };
+    }
+
+    const { data: fichaAtual, error: erroLeitura } = await supabase
+      .from('fichas_financiamento')
+      .select('*')
+      .eq('conversation_id', conversationId)
+      .in('status', ['coletando', 'pronta'])
+      .maybeSingle();
+    if (erroLeitura) {
+      log.error('falha ao ler ficha', { action: 'salvar_ficha_financiamento', error: erroLeitura });
+      return { sucesso: false, mensagem: 'Não consegui salvar agora. Diga que vai confirmar com a equipe e chame chamar_atendente.' };
+    }
+
+    const upd: Record<string, unknown> = {};
+    const invalidos: Record<string, string> = {};
+
+    if (input.nome_completo !== undefined) {
+      const nome = String(input.nome_completo).trim().replace(/\s+/g, ' ');
+      if (nome.split(' ').length >= 2) {
+        upd.nome_completo = nome;
+        // Sexo corrigido pelo vendedor não é sobrescrito pelo palpite.
+        if (fichaAtual?.sexo_origem !== 'vendedor') {
+          const sexo = sexoPeloNome(nome);
+          upd.sexo = sexo;
+          upd.sexo_origem = sexo ? 'nome' : null;
+        }
+      } else {
+        invalidos.nome_completo = 'Precisa do nome COMPLETO, com sobrenome, como está no documento.';
+      }
+    }
+
+    if (input.cpf !== undefined) {
+      if (cpfValido(input.cpf)) upd.cpf = soDigitos(input.cpf);
+      else invalidos.cpf = 'CPF inválido: os números não conferem. Peça pro cliente conferir e mandar de novo.';
+    }
+
+    if (input.data_nascimento !== undefined) {
+      const iso = parseDataNascimento(input.data_nascimento);
+      if (!iso) invalidos.data_nascimento = 'Data não reconhecida. Peça no formato dia/mês/ano.';
+      else {
+        const idade = idadeEm(iso);
+        if (idade < 18) invalidos.data_nascimento = 'Menor de 18 anos não pode financiar. Diga isso com gentileza e ofereça falar com o vendedor.';
+        else if (idade > 100) invalidos.data_nascimento = 'Data parece errada (mais de 100 anos). Peça pra conferir.';
+        else upd.data_nascimento = iso;
+      }
+    }
+
+    if (input.email !== undefined) {
+      const email = normalizarEmail(input.email);
+      if (email) upd.email = email;
+      else invalidos.email = 'E-mail inválido. Peça pra conferir.';
+    }
+
+    if (input.cidade !== undefined) {
+      const cidade = String(input.cidade).trim().slice(0, 80);
+      if (cidade) upd.cidade = cidade;
+    }
+    if (input.uf !== undefined) {
+      const uf = normalizarUf(input.uf);
+      if (uf) upd.uf = uf;
+      else invalidos.uf = 'Estado não reconhecido. Mande a sigla de 2 letras (ex.: SP).';
+    }
+
+    if (typeof input.tem_cnh === 'boolean') upd.tem_cnh = input.tem_cnh;
+
+    if (input.valor_entrada !== undefined) {
+      const entrada = Number(input.valor_entrada);
+      if (Number.isFinite(entrada) && entrada >= 0) upd.valor_entrada = Math.round(entrada * 100) / 100;
+      else invalidos.valor_entrada = 'Valor de entrada não entendido. Peça o valor em reais.';
+    }
+
+    if (input.prazos !== undefined) {
+      const prazos = normalizarPrazos(input.prazos);
+      if (prazos.length) upd.prazos = prazos;
+      else invalidos.prazos = 'Prazo fora do possível (1 a 84 meses).';
+    }
+
+    const carId = asUuidOrNull(input.veiculo_id);
+    if (carId) {
+      const { data: carro } = await supabase
+        .from('cars').select('id, price').eq('id', carId).eq('user_id', userId).maybeSingle();
+      if (carro) {
+        upd.car_id = carro.id;
+        upd.valor_veiculo = carro.price ?? null;
+      }
+    }
+
+    const merged = { ...(fichaAtual ?? {}), ...upd } as Record<string, unknown>;
+
+    const valorCarro = Number(merged.valor_veiculo ?? 0);
+    if (valorCarro > 0 && merged.valor_entrada != null && Number(merged.valor_entrada) >= valorCarro) {
+      invalidos.valor_entrada = 'A entrada é igual ou maior que o preço do carro — aí não é financiamento. Confirme o valor com o cliente.';
+      delete upd.valor_entrada;
+      merged.valor_entrada = fichaAtual?.valor_entrada ?? null;
+    }
+
+    // Trocar o CPF depois de autorizar pode ser OUTRA pessoa (o pai que vai
+    // financiar no lugar do filho). A autorização era do dono do CPF antigo.
+    if (fichaAtual?.autorizado_em && upd.cpf && upd.cpf !== fichaAtual.cpf) {
+      upd.autorizado_em = null;
+      upd.autorizacao_pergunta = null;
+      upd.autorizacao_resposta = null;
+      merged.autorizado_em = null;
+    }
+
+    const faltando = camposFaltando(merged as never);
+
+    let autorizacaoMsg: string | null = null;
+    if (typeof input.autorizou === 'boolean') {
+      if (faltando.length) {
+        autorizacaoMsg = 'Ainda faltam dados — a autorização só vale com a ficha completa. Colete o que falta primeiro.';
+      } else {
+        // Pergunta e resposta vêm do histórico, não do modelo: é o que o
+        // cliente realmente viu e respondeu.
+        const [{ data: ultimaBot }, { data: ultimaCliente }] = await Promise.all([
+          supabase.from('messages').select('content').eq('conversation_id', conversationId)
+            .eq('role', 'bot').order('created_at', { ascending: false }).limit(1).maybeSingle(),
+          supabase.from('messages').select('content').eq('conversation_id', conversationId)
+            .eq('role', 'customer').order('created_at', { ascending: false }).limit(1).maybeSingle(),
+        ]);
+        if (!perguntaDeAutorizacaoFeita(ultimaBot?.content)) {
+          autorizacaoMsg = `Você ainda não fez a pergunta de autorização. Pergunte com este texto, sem mudar nada: "${TEXTO_AUTORIZACAO}"`;
+        } else if (input.autorizou) {
+          upd.autorizado_em = new Date().toISOString();
+          upd.autorizacao_pergunta = String(ultimaBot?.content ?? '');
+          upd.autorizacao_resposta = String(ultimaCliente?.content ?? '');
+          upd.recusou_em = null;
+          merged.autorizado_em = upd.autorizado_em;
+        } else {
+          upd.recusou_em = new Date().toISOString();
+          upd.autorizado_em = null;
+          upd.autorizacao_pergunta = String(ultimaBot?.content ?? '');
+          upd.autorizacao_resposta = String(ultimaCliente?.content ?? '');
+          merged.autorizado_em = null;
+          merged.recusou_em = upd.recusou_em;
+        }
+      }
+    }
+
+    const pronta = faltando.length === 0 && !!merged.autorizado_em;
+    upd.status = pronta ? 'pronta' : 'coletando';
+    upd.updated_at = new Date().toISOString();
+
+    const { data: lead } = await supabase
+      .from('leads').select('id').eq('user_id', userId).eq('phone', customerPhone).maybeSingle();
+    if (lead?.id) upd.lead_id = lead.id;
+
+    const { data: salva, error: erroGravacao } = fichaAtual
+      ? await supabase.from('fichas_financiamento').update(upd).eq('id', fichaAtual.id).select('id').single()
+      : await supabase.from('fichas_financiamento').insert({
+          user_id: userId,
+          conversation_id: conversationId,
+          telefone: customerPhone,
+          ...upd,
+        }).select('id').single();
+
+    if (erroGravacao || !salva) {
+      log.error('falha ao gravar ficha', { action: 'salvar_ficha_financiamento', error: erroGravacao });
+      return { sucesso: false, mensagem: 'Não consegui salvar agora. Diga que vai confirmar com a equipe e chame chamar_atendente.' };
+    }
+
+    log.info('ficha de financiamento salva', {
+      action: 'salvar_ficha_financiamento',
+      campos: Object.keys(upd).filter((k) => !['updated_at', 'status', 'lead_id'].includes(k)),
+      cpf: upd.cpf ? mascararCpf(upd.cpf) : undefined,
+      status: upd.status,
+    });
+
+    if (pronta && fichaAtual?.status !== 'pronta') {
+      await avancarFunil(supabase, userId, customerPhone, 'proposta', log);
+      avisarPendente(
+        userId, String(merged.nome_completo ?? customerName ?? ''),
+        'Ficha de financiamento pronta para simular nos bancos.', conversationId, '/financiamento',
+      );
+    }
+
+    const ROTULOS: Record<string, string> = {
+      nome_completo: 'nome completo', cpf: 'CPF', data_nascimento: 'data de nascimento', email: 'e-mail',
+      cidade_uf: 'cidade e estado', tem_cnh: 'se tem CNH', valor_entrada: 'valor da entrada',
+      prazos: 'prazo (se não souber, use 36, 48 e 60)',
+    };
+
+    let proximoPasso: string;
+    if (autorizacaoMsg) proximoPasso = autorizacaoMsg;
+    else if (Object.keys(invalidos).length) proximoPasso = 'Peça de novo, com gentileza, o que ficou inválido (veja `invalidos`).';
+    else if (faltando.length) proximoPasso = `Pergunte o que falta, no máximo 2 itens por mensagem: ${faltando.map((f) => ROTULOS[f]).join(', ')}.`;
+    else if (pronta) proximoPasso = 'Ficha pronta e autorizada. Diga que os dados foram para a equipe da loja, que vai simular nos bancos e responder por aqui. NÃO prometa aprovação, taxa, valor de parcela nem prazo de resposta.';
+    else if (merged.recusou_em) proximoPasso = 'O cliente não autorizou. Não insista e não peça de novo. Ofereça a estimativa (se houver) ou falar com o vendedor.';
+    else proximoPasso = `Ficha completa. Agora pergunte a autorização com este texto, sem mudar nada: "${TEXTO_AUTORIZACAO}"`;
+
+    return {
+      sucesso: true,
+      status: upd.status,
+      invalidos,
+      faltando: faltando.map((f) => ROTULOS[f]),
+      proximo_passo: proximoPasso,
+    };
   }
 
   if (name === 'simular_financiamento') {
@@ -3052,6 +3297,24 @@ Regras:
     ? `2. Pra simular, pergunte UMA de cada vez só o que falta: entrada em dinheiro, se tem carro na troca, e prazo (sem prazo, usa o máximo da loja). NÃO peça CPF.\n3. Chame simular_financiamento com o car_price vindo do consultar_estoque. Se voltar entrada_insuficiente, diga o mínimo e pergunte se ele consegue complementar — nunca calcule abaixo dele.`
     : `2. Se o cliente quiser simular financiamento, COLETE um por vez: entrada, prazo e (opcional) o veículo. NÃO peça CPF.\n3. Depois chame coletar_dados_financiamento e em seguida chamar_atendente. Diga: "Já anotei seus dados! Em instantes um especialista entra em contato com a simulação exata 😊".`;
 
+  // Ficha de financiamento (migration 127). Quando ligada, SUBSTITUI o
+  // "NÃO peça CPF" dos dois blocos acima: a loja quer a ficha pronta pra
+  // mandar pros bancos. Só no WhatsApp — nos sociais não temos telefone.
+  const fichaAtiva = settings.ficha_financiamento_ativa === true && canal === 'whatsapp';
+  const fichaBlock = fichaAtiva
+    ? `\n\n### Ficha de financiamento (vale MAIS que a regra "NÃO peça CPF" acima)\n\n`
+      + `Esta loja simula o financiamento nos bancos. Quando o cliente quiser financiar de verdade ${financingEnabled ? '(depois da estimativa, se ele quiser seguir, ou se pedir a simulação real)' : '(perguntou de parcela, financiamento ou "quanto fica por mês")'}, ofereça: "Quer que eu já adiante sua ficha pra loja simular nos bancos? Leva um minutinho."\n\n`
+      + `Se ele topar:\n`
+      + `1. Pergunte no MÁXIMO 2 coisas por mensagem, nesta ordem: nome completo e CPF → data de nascimento e e-mail → cidade e se tem CNH → entrada e prazo (se ele não souber o prazo, use 36, 48 e 60). Pule o que ele já disse na conversa.\n`
+      + `2. A cada resposta, chame salvar_ficha_financiamento SÓ com os campos novos, e siga o \`proximo_passo\` que ela devolver. Se vier algo em \`invalidos\`, peça de novo com gentileza.\n`
+      + `3. NUNCA pergunte o sexo do cliente — a loja preenche.\n`
+      + `4. O telefone é este WhatsApp — não pergunte.\n`
+      + `5. Quando a ficha estiver completa, a ferramenta devolve o texto da autorização. Pergunte EXATAMENTE aquele texto, sozinho na mensagem. Na resposta do cliente, chame de novo com autorizou=true (sim claro) ou autorizou=false (não, dúvida, "pra que isso?"). Se ele perguntar por que, explique que é só pra simulação nos bancos e pergunte de novo.\n`
+      + `6. NUNCA repita o CPF inteiro na conversa.\n`
+      + `7. Ficha pronta NÃO é aprovação: não prometa aprovação, taxa, parcela nem prazo de resposta. Diga que a equipe simula nos bancos e responde por aqui. Não chame chamar_atendente por causa da ficha — a equipe já é avisada.\n`
+      + `8. Se ele não quiser passar os dados, respeite: siga com ${financingEnabled ? 'a estimativa' : 'entrada e prazo pelo fluxo normal'} e não peça de novo.`
+    : '';
+
   const delayedEnabled = settings.delayed_schedule_enabled !== false; // default ON
   const busyTimeRule = delayedEnabled
     ? `5. **Quando o cliente pedir um horário que está OCUPADO** (você confirmou via ver_horarios_disponiveis que ele NÃO aparece em horarios_livres): NÃO descarte na hora nem ofereça alternativa imediatamente — chame request_schedule_check e responda só "Deixa eu verificar com meu superior, te respondo em alguns minutos." A confirmação ou as alternativas chegam ao cliente depois, automaticamente. ATENÇÃO: isto vale SÓ para horário OCUPADO. Se o horário estiver livre, siga a regra 6 (agendar na hora).`
@@ -3337,7 +3600,7 @@ REGRA DE LIMPEZA: depois que o cliente aceitar uma opção ou recusar claramente
 
 Quando o cliente perguntar sobre pagamento ou financiamento:
 1. Informe as formas de pagamento aceitas conforme a seção "Formas de pagamento aceitas pela loja" (quando disponível) e o FAQ. Nunca invente formas que não estejam listadas.
-${financingBlock}
+${financingBlock}${fichaBlock}
 
 ## Regras que você NUNCA quebra
 

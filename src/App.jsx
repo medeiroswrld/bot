@@ -26,6 +26,7 @@ const EscolherPlano = lazy(() => import('./views/EscolherPlano.jsx'));
 const Conversations = lazy(() => import('./views/Conversations.tsx'));
 const BotSettings  = lazy(() => import('./views/BotSettings.jsx'));
 const WaitingList  = lazy(() => import('./views/WaitingList.jsx'));
+const Financiamento = lazy(() => import('./views/Financiamento.jsx'));
 const Templates    = lazy(() => import('./views/Templates.jsx'));
 const Campaigns    = lazy(() => import('./views/Campaigns.jsx'));
 const CampaignDetails = lazy(() => import('./views/CampaignDetails.jsx'));
@@ -65,6 +66,7 @@ const NAV_ITEMS = [
     tabs: [
       { name: 'Leads',           path: '/leads' },
       { name: 'Lista de Espera', path: '/lista-de-espera' },
+      { name: 'Financiamento',   path: '/financiamento' },
     ],
   },
   { name: 'Financeiro', icon: <Wallet size={18} />,         path: '/financeiro' },
@@ -635,6 +637,7 @@ const AuthenticatedApp = () => {
               <Route path="/agenda"        element={<Agenda />} />
               <Route path="/conversas"     element={<Conversations />} />
               <Route path="/lista-de-espera" element={<WaitingList />} />
+              <Route path="/financiamento"   element={<Financiamento />} />
               <Route path="/templates"     element={<Templates />} />
               <Route path="/campanhas"     element={<Campaigns />} />
               <Route path="/campanhas/:id" element={<CampaignDetails />} />

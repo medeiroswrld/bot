@@ -632,7 +632,10 @@ export default function Conversations() {
     if (error) { console.error('[Conversations] erro ao definir atendente', error); return; }
     setConversations((prev) => prev.map((c) => (c.id === selectedId ? { ...c, atendente: valor } as Conversation : c)));
   };
-  const [selectedId, setSelectedId]       = useState<string | null>(null);
+  // `?c=<id>` abre direto uma conversa — a ficha de financiamento linka assim.
+  const [selectedId, setSelectedId]       = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get('c'),
+  );
   const [messages, setMessages]           = useState<Message[]>([]);
   // id da campanha → nome + slug do template, pra etiquetar a bolha.
   const [campanhas, setCampanhas]         = useState<Record<string, CampanhaInfo>>({});
