@@ -54,6 +54,14 @@ export function paraEnvio(url: string, largura = LARGURA_ENVIO): string {
   if (/\.(mp4|mov|avi|webm|ogg|m4v)(\?|$)/i.test(url)) return url;
   if (url.includes('/object/public/car-videos/')) return url;
 
+  // Foto que JÁ subiu reduzida (marca `w2000-` no nome, desde 02/12/2026) vai
+  // direto: transformar de novo só gastaria a cota mensal de transformações,
+  // que a loja estourou em 413% — e com teto de gasto ligado a Supabase
+  // RESTRINGE em vez de cobrar, ou seja, a foto pararia de chegar no cliente.
+  //
+  // 2000px já está abaixo do que a Meta recomprime, então não há perda.
+  if (url.includes('/w2000-')) return url;
+
   const base = url.replace('/storage/v1/object/public/', '/storage/v1/render/image/public/');
   const sep = base.includes('?') ? '&' : '?';
   // `resize=contain` NAO e opcional: so com `width`, o Storage espreme a

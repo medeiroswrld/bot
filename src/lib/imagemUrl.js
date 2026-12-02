@@ -46,6 +46,24 @@ export function imagemRedimensionada(url, largura = LARGURA.cartao, qualidade = 
   if (typeof url !== 'string' || !url) return url;
   if (!url.includes('/storage/v1/object/public/')) return url;
 
+  // Foto que JÁ subiu reduzida não precisa de transformação.
+  //
+  // ── Por que isto importa (02/12/2026) ────────────────────────────────────
+  //
+  // O plano Pro inclui 100 imagens transformadas por mês e a loja chegou a 413
+  // — com teto de gasto ligado, a Supabase RESTRINGE em vez de cobrar, e
+  // restringir transformação faz foto parar de chegar no cliente.
+  //
+  // E o consumo não vinha do bot: vinha DESTA função. Toda tela que exibe foto
+  // (grade do estoque, vendidos, lista de espera) pedia uma versão menor de
+  // cada imagem. Com 757 fotos guardadas, navegar o estoque algumas vezes no
+  // mês já cobre o conjunto inteiro.
+  //
+  // Desde 02/12 o upload entrega 2000px, e o navegador reduz 2000 → 400 de
+  // graça. A marca no nome é o que torna a troca incremental: foto nova é
+  // servida direto, foto antiga continua pelo caminho de antes.
+  if (url.includes('/w2000-')) return url;
+
   const base = url.replace('/storage/v1/object/public/', '/storage/v1/render/image/public/');
   const sep = base.includes('?') ? '&' : '?';
   // `resize=contain` NAO e opcional.
