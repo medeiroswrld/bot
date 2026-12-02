@@ -57,3 +57,16 @@ assert.equal(perguntaDeAutorizacaoFeita(TEXTO_AUTORIZACAO), true);
 assert.equal(perguntaDeAutorizacaoFeita('Quer que eu te mande as fotos?'), false);
 
 console.log('ok — todos os testes da ficha passaram');
+
+// Carro pela descrição — o caso do primeiro teste real (02/12)
+import { acharCarroPelaDescricao } from './fichaFinanciamento.ts';
+const estoque = [
+  { id: 'a', price: 46900, brand: 'CHEVROLET', model: 'ONIX 1.0 LS', version: null, year: 2014, model_year: 2014 },
+  { id: 'b', price: 52900, brand: 'CHEVROLET', model: 'ONIX 10MT JOYE', version: null, year: 2018, model_year: 2018 },
+  { id: 'c', price: 61900, brand: 'CHEVROLET', model: 'ONIX 10TAT HB', version: null, year: 2020, model_year: 2020 },
+];
+assert.equal(acharCarroPelaDescricao('Chevrolet Onix 1.0 LS 2014', estoque)?.id, 'a');
+assert.equal(acharCarroPelaDescricao('Onix 2018', estoque)?.id, 'b');
+assert.equal(acharCarroPelaDescricao('Ônix', estoque), null, 'três Onix: não chuta');
+assert.equal(acharCarroPelaDescricao('Gol 2014', estoque), null);
+console.log('ok — carro pela descrição');

@@ -224,3 +224,33 @@ export function perguntaDeAutorizacaoFeita(ultimaDoBot: unknown): boolean {
   const t = semAcento(String(ultimaDoBot ?? '')).toLowerCase();
   return /autoriz/.test(t) && /banco/.test(t);
 }
+
+// ── Carro pela descrição ────────────────────────────────────────────────────
+//
+// "Chevrolet Onix 1.0 LS 2014" → o carro do estoque. Só devolve quando há UM
+// candidato: com dois Onix 2014 no pátio, chutar um é pior que deixar o
+// vendedor escolher. Todas as palavras da descrição (menos o ano) precisam
+// estar no nome do carro, e o ano, se veio, precisa bater.
+
+type CarroEstoque = {
+  id: string; price: number | null; brand?: string | null; model?: string | null;
+  version?: string | null; year?: number | null; model_year?: number | null;
+};
+
+const PALAVRAS_VAZIAS = new Set(['o', 'a', 'de', 'do', 'da', 'carro', 'ano', 'modelo', 'versao', 'cor']);
+
+export function acharCarroPelaDescricao<T extends CarroEstoque>(descricao: string, estoque: T[]): T | null {
+  const norm = (s: unknown) => semAcento(String(s ?? '')).toLowerCase();
+  const tokens = norm(descricao).split(/[^a-z0-9.]+/).filter((t) => t && !PALAVRAS_VAZIAS.has(t));
+  const anos = tokens.filter((t) => /^(19|20)\d{2}$/.test(t)).map(Number);
+  const palavras = tokens.filter((t) => !/^(19|20)\d{2}$/.test(t));
+  if (!palavras.length) return null;
+
+  const candidatos = estoque.filter((c) => {
+    const nome = ` ${norm(`${c.brand} ${c.model} ${c.version ?? ''}`)} `;
+    if (!palavras.every((p) => nome.includes(p))) return false;
+    if (anos.length && !anos.some((a) => a === c.year || a === c.model_year)) return false;
+    return true;
+  });
+  return candidatos.length === 1 ? candidatos[0] : null;
+}

@@ -10,6 +10,7 @@ import { botPodeResponder, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
 import {
   soDigitos, cpfValido, mascararCpf, parseDataNascimento, idadeEm, normalizarEmail, normalizarUf,
   normalizarPrazos, sexoPeloNome, camposFaltando, perguntaDeAutorizacaoFeita, TEXTO_AUTORIZACAO,
+  acharCarroPelaDescricao,
 } from '../_shared/fichaFinanciamento.ts';
 
 // deploy: vendas ETAPA A (consultar_estoque cruza visitas) + fixes agendamento (8380dc1)
@@ -382,7 +383,8 @@ const TOOLS = [
         tem_cnh:         { type: 'boolean', description: 'Se o cliente tem carteira de motorista' },
         valor_entrada:   { type: 'number',  description: 'Entrada em reais (0 se não vai dar entrada)' },
         prazos:          { type: 'array', items: { type: 'integer' }, description: 'Prazos em meses que o cliente quer ver. Se ele não souber, mande [36, 48, 60]' },
-        veiculo_id:      { type: 'string',  description: 'ID do carro escolhido (de um consultar_estoque desta resposta)' },
+        veiculo_id:      { type: 'string',  description: 'ID do carro escolhido, SÓ se veio de um consultar_estoque desta resposta' },
+        veiculo_descricao: { type: 'string', description: 'Sem id fresco, mande o carro que o cliente escolheu como apareceu no estoque: marca, modelo, versão e ano (ex.: "Chevrolet Onix 1.0 LS 2014"). Mande assim que souber o carro' },
         autorizou:       { type: 'boolean', description: 'SÓ depois de fazer a pergunta de autorização: true se respondeu sim claramente, false se negou ou ficou em dúvida' },
       },
     },
@@ -1728,14 +1730,27 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
       else invalidos.prazos = 'Prazo fora do possível (1 a 84 meses).';
     }
 
+    // O carro. O id só existe na resposta que chamou consultar_estoque — e a
+    // ficha é preenchida mensagens depois, quando o modelo já não tem o id.
+    // Foi o que aconteceu no primeiro teste (02/12): o cliente escolheu o Onix
+    // pelo menu, a simulação usou o preço dele, e a ficha ficou sem carro.
+    // Então a descrição vale também, resolvida aqui contra o estoque.
+    let carro: { id: string; price: number | null } | null = null;
     const carId = asUuidOrNull(input.veiculo_id);
     if (carId) {
-      const { data: carro } = await supabase
+      const { data } = await supabase
         .from('cars').select('id, price').eq('id', carId).eq('user_id', userId).maybeSingle();
-      if (carro) {
-        upd.car_id = carro.id;
-        upd.valor_veiculo = carro.price ?? null;
-      }
+      carro = data ?? null;
+    }
+    if (!carro && String(input.veiculo_descricao ?? '').trim()) {
+      const { data: estoque } = await supabase
+        .from('cars').select('id, price, brand, model, version, year, model_year')
+        .eq('user_id', userId).in('status', ['available', 'reserved']).limit(500);
+      carro = acharCarroPelaDescricao(String(input.veiculo_descricao), estoque ?? []);
+    }
+    if (carro) {
+      upd.car_id = carro.id;
+      upd.valor_veiculo = carro.price ?? null;
     }
 
     const merged = { ...(fichaAtual ?? {}), ...upd } as Record<string, unknown>;
@@ -3309,6 +3324,8 @@ Regras:
       + `2. A cada resposta, chame salvar_ficha_financiamento SÓ com os campos novos, e siga o \`proximo_passo\` que ela devolver. Se vier algo em \`invalidos\`, peça de novo com gentileza.\n`
       + `3. NUNCA pergunte o sexo do cliente — a loja preenche.\n`
       + `4. O telefone é este WhatsApp — não pergunte.\n`
+      + `   Assim que souber QUAL carro do estoque ele quer, mande veiculo_descricao (marca, modelo, versão e ano) junto com o próximo salvar_ficha_financiamento.
+`
       + `5. Quando a ficha estiver completa, a ferramenta devolve o texto da autorização. Pergunte EXATAMENTE aquele texto, sozinho na mensagem. Na resposta do cliente, chame de novo com autorizou=true (sim claro) ou autorizou=false (não, dúvida, "pra que isso?"). Se ele perguntar por que, explique que é só pra simulação nos bancos e pergunte de novo.\n`
       + `6. NUNCA repita o CPF inteiro na conversa.\n`
       + `7. Ficha pronta NÃO é aprovação: não prometa aprovação, taxa, parcela nem prazo de resposta. Diga que a equipe simula nos bancos e responde por aqui. Não chame chamar_atendente por causa da ficha — a equipe já é avisada.\n`
