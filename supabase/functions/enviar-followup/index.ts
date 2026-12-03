@@ -40,6 +40,81 @@ import { buildCors } from '../_shared/cors.ts';
 const PADRAO = 'E aí, o que achou? Se bateu alguma dúvida sobre o carro, é só me chamar por aqui.';
 
 /**
+ * Palavras que identificam um evento, descartando as do nome da loja.
+ *
+ * "MEGA BLACK DSC SEMINOVOS" numa loja chamada "DSC Seminovos" vira
+ * ['mega','black']. Sem descartar, "seminovos" casaria com praticamente
+ * qualquer texto da loja e o follow-up se recusaria a enviar sempre.
+ *
+ * Esse descarte não é teoria: em 21/11 a feature que fazia o bot reconhecer o
+ * anúncio do feirão morreu em silêncio exatamente por casar o nome do evento
+ * sem tirar as palavras do nome da loja.
+ */
+function palavrasDoEvento(nomeEvento: string, nomeLoja: string): string[] {
+  const normalizar = (s: string) =>
+    s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+  const daLoja = new Set(normalizar(nomeLoja).split(/\W+/).filter(Boolean));
+  return normalizar(nomeEvento)
+    .split(/\W+/)
+    // 3 letras ou menos ("de", "do", "da") casam com tudo e não identificam nada.
+    .filter((p) => p.length > 3 && !daLoja.has(p));
+}
+
+/**
+ * O texto fala de um evento que JÁ ACABOU?
+ *
+ * ── Por que esta trava existe (queimou em 03/12/2026) ─────────────────────
+ *
+ * O texto do follow-up é uma string fixa, sem data. A loja escreveu "de quinta
+ * a domingo tem o MEGA BLACK" durante o feirão, o feirão acabou em 29/11, e o
+ * texto continuou saindo: **37 clientes foram convidados para um evento
+ * encerrado**, entre 30/11 e 03/12, até o lojista reclamar.
+ *
+ * Eu havia anotado a data de validade e pedido para me lembrarem. Isso não é
+ * controle: o cron dispara a cada 30 min e não lê anotação.
+ *
+ * O bot nunca teve esse problema porque a consulta de evento dele filtra
+ * `data_fim >= hoje`. Esta função dá ao follow-up a mesma trava.
+ *
+ * Devolve o texto PADRÃO em vez de não enviar: o follow-up continua fazendo o
+ * trabalho dele, só sem a parte que virou mentira. Silêncio seria uma segunda
+ * falha em cima da primeira.
+ */
+// deno-lint-ignore no-explicit-any
+async function textoSeguro(supabase: any, userId: string, texto: string, nomeLoja: string) {
+  try {
+    const hoje = new Date().toISOString().slice(0, 10);
+    const { data: vencidos } = await supabase
+      .from('eventos')
+      .select('nome, data_fim')
+      .eq('user_id', userId)
+      .lt('data_fim', hoje);
+
+    if (!vencidos?.length) return { texto, trocado: false, evento: '' };
+
+    const alvo = texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+    for (const e of vencidos as Array<{ nome: string; data_fim: string }>) {
+      const palavras = palavrasDoEvento(String(e.nome ?? ''), nomeLoja);
+      if (!palavras.length) continue;
+      // TODAS as palavras distintivas, não qualquer uma: com "qualquer", um
+      // evento chamado "Semana do Carro" bloquearia todo texto que dissesse
+      // "carro" — ou seja, todos.
+      if (palavras.every((p) => alvo.includes(p))) {
+        return { texto: PADRAO, trocado: true, evento: String(e.nome) };
+      }
+    }
+    return { texto, trocado: false, evento: '' };
+  } catch (e) {
+    // Falhar aqui não pode calar o follow-up: na dúvida manda o que a loja
+    // escreveu, que é o comportamento de sempre.
+    console.error('[followup] não consegui conferir evento vencido:', e);
+    return { texto, trocado: false, evento: '' };
+  }
+}
+
+/**
  * Hora atual NA LOJA, como número (14.5 = 14h30).
  *
  * O fuso vem da loja porque esta hora decide se o follow-up sai agora. Fixo em
@@ -96,10 +171,11 @@ Deno.serve(async (req) => {
     tokenWa: string;
     igUserId: string;
     fbPageId: string;
+    nomeLoja: string;
     tokenSocial: Record<string, string>;
   }>();
 
-  let enviados = 0, pulados = 0, deVendedor = 0;
+  let enviados = 0, pulados = 0, deVendedor = 0, trocadosPorEventoVencido = 0;
 
   for (const c of candidatas) {
     const userId = String(c.user_id);
@@ -107,7 +183,7 @@ Deno.serve(async (req) => {
     if (!porLoja.has(userId)) {
       const { data: cfg } = await supabase
         .from('company_settings')
-        .select(`${COLUNAS_GUARDA}, ig_user_id, fb_page_id`)
+        .select(`${COLUNAS_GUARDA}, ig_user_id, fb_page_id, company_name`)
         .eq('user_id', userId)
         .maybeSingle();
       porLoja.set(userId, {
@@ -115,6 +191,7 @@ Deno.serve(async (req) => {
         tokenWa: '',
         igUserId: String((cfg as { ig_user_id?: string })?.ig_user_id ?? ''),
         fbPageId: String((cfg as { fb_page_id?: string })?.fb_page_id ?? ''),
+        nomeLoja: String((cfg as { company_name?: string })?.company_name ?? ''),
         tokenSocial: {},
       });
     }
@@ -139,7 +216,16 @@ Deno.serve(async (req) => {
     if (!destino) { pulados++; continue; }
     if (numeroBloqueado(g.bot_blocked_numbers, destino)) { pulados++; continue; }
 
-    const texto = String(c.followup_mensagem ?? '').trim() || PADRAO;
+    const escrito = String(c.followup_mensagem ?? '').trim() || PADRAO;
+    const seguro = await textoSeguro(supabase, userId, escrito, loja.nomeLoja);
+    if (seguro.trocado) {
+      trocadosPorEventoVencido++;
+      console.warn(
+        `[followup] texto da loja cita "${seguro.evento}", que já acabou — usando o padrão. ` +
+        'Atualize a mensagem de follow-up em Configurações.',
+      );
+    }
+    const texto = seguro.texto;
     const canal = String(c.channel ?? 'whatsapp');
     let ok = false;
 
@@ -220,7 +306,12 @@ Deno.serve(async (req) => {
   }
 
   console.log('[followup] rodada concluída', {
-    candidatas: candidatas.length, enviados, pulados, deVendedor,
+    candidatas: candidatas.length, enviados, pulados, deVendedor, trocadosPorEventoVencido,
   });
-  return json({ candidatas: candidatas.length, enviados, pulados, de_vendedor: deVendedor });
+  return json({
+    candidatas: candidatas.length, enviados, pulados, de_vendedor: deVendedor,
+    // Aparece na resposta pra quem chamar perceber que a loja tem texto velho
+    // configurado, sem precisar caçar no log.
+    trocados_por_evento_vencido: trocadosPorEventoVencido,
+  });
 });
