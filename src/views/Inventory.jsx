@@ -314,7 +314,15 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
                 year:  prev.year  || dados.ano || '',
                 color: prev.color || dados.cor || '',
                 fuel:  dados.combustivel || prev.fuel,
-                vehicle_type: dados.tipo || prev.vehicle_type,
+                // Carro/moto só é sobrescrito quando a consulta tem CERTEZA.
+                // Antes era `dados.tipo || prev.vehicle_type`, que nunca
+                // preservava nada: `dados.tipo` sempre vem preenchido (é
+                // 'carro' ou 'moto', nunca vazio), então o `||` nunca caía no
+                // lado direito e a escolha do lojista era sempre desfeita —
+                // marcava "moto", consultava a placa, voltava pra carro.
+                vehicle_type: dados.tipo_certeza === 'baixa'
+                    ? (prev.vehicle_type || dados.tipo)
+                    : (dados.tipo || prev.vehicle_type),
                 // Chassi e ano do modelo entram no cadastro porque o contrato de
                 // venda pede os dois. Antes a consulta trazia e a gente jogava
                 // fora, e o contrato saia com linha em branco.

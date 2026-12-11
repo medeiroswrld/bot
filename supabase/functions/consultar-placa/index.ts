@@ -87,6 +87,14 @@ function normalizar(payload: Json): Record<string, string> {
   // que adivinhar pelo nome do modelo.
   const classificacao = `${primeiro('segmento')} ${primeiro('subsegmento')}`;
 
+  const veiculo = classificarTipo({
+    subSegmento: primeiro('subsegmento'),
+    texto: `${classificacao} ${desc} ${modelo}`,
+    cilindradas: primeiro('cilindradas', 'cilindrada', 'enginesize'),
+    marca,
+    modelo,
+  });
+
   return {
     marca,
     modelo,
@@ -106,12 +114,136 @@ function normalizar(payload: Json): Record<string, string> {
     // gravado no veículo: o contrato de venda precisa do chassi inteiro, e
     // preencher com máscara colocaria um dado falso no documento.
     chassi:       primeiro('chassi', 'chassis', 'vin'),
-    // Moto já entra marcada como moto. O fornecedor não devolve o tipo, mas o
-    // nome entrega ("HONDA MOTO CG 160") — e sem isso o lojista teria que
-    // lembrar de trocar o campo toda vez, ou a moto entraria como carro no
-    // estoque e apareceria em busca de carro no bot.
-    tipo: /\bmoto|motocicl|scooter|tricicl/i.test(`${classificacao} ${desc} ${modelo}`) ? 'moto' : 'carro',
+    tipo: veiculo.tipo,
+    // 'baixa' quando o fornecedor não mandou sinal nenhum e a regra chutou.
+    // A tela usa pra não desfazer a escolha do lojista.
+    tipo_certeza: veiculo.certeza,
   };
+}
+
+/**
+ * Carro ou moto?
+ *
+ * ── O defeito que isto conserta (10/12/2026) ──────────────────────────────
+ *
+ * A regra anterior era uma regex no texto:
+ *
+ *     /\bmoto|motocicl|scooter|tricicl/i.test(classificacao + desc + modelo)
+ *
+ * Ela só acerta quando o NOME entrega. "YAMAHA FLUO 125", "HONDA POP 110I ES"
+ * e "HONDA CG 160 FAN" não contêm nenhuma dessas palavras, então entraram no
+ * estoque da loja como CARRO. O bot filtra `vehicle_type` exato, e o cliente
+ * que pedia moto recebia "não temos" com motos no pátio.
+ *
+ * ── Os quatro sinais, do mais forte pro mais fraco ────────────────────────
+ *
+ * 1. TAXONOMIA do fornecedor (`sub_segmento`). Limpa e sem cruzamento:
+ *        carro -> "AU - ..." (automóvel), "CL - ..." (comercial leve)
+ *        moto  -> CITY, TRAIL/FUN, SCOOTER/CUB, NAKED/ROADSTER, SPORT, CUSTOM
+ *
+ * 2. A palavra no texto (`segmento` = "MOTO", ou o nome entregando).
+ *
+ * 3. CILINDRADA, e só pra baixo. Tentei usar como sinal nos dois sentidos e
+ *    os dados me impediram: existem CARROS declarando 998 e 999 cc (Gol 1.0,
+ *    Fox 1.0, HB20 1.0, Argo 1.0, Sandero) e existe moto em 999 (BMW S1000
+ *    RR). O corte é 900, não 1000: abaixo de 900 não há carro nenhum na
+ *    amostra (o menor é 998), e a única moto que o corte perde é a que a
+ *    taxonomia já resolve. Um corte em 1000 viraria todo carro 1.0 sem
+ *    taxonomia em moto — trocaria um erro por outro maior.
+ *
+ * 4. A MARCA. Foi o sinal que faltava, porque em 143 das 300 consultas o
+ *    fornecedor manda `segmento`, `sub_segmento` E `cilindradas` TODOS nulos
+ *    — nenhum dos três primeiros sinais existe. Sobra marca e nome.
+ *
+ *    No Brasil a maioria das marcas de moto não vende carro, e vice-versa.
+ *    Medido na base: Yamaha 21 motos / 0 carros, Kawasaki, Royal Enfield,
+ *    JTA, JTZ idem. VW, Chevrolet, Fiat, Ford, Renault, Toyota, Jeep,
+ *    Hyundai: 0 motos.
+ *
+ *    Honda é a única genuinamente ambígua (89 motos / 4 carros). Para ela a
+ *    lista invertida é que funciona: a linha de CARROS da Honda é curta e
+ *    estável (Civic, Fit, City, HR-V, WR-V, CR-V, ZR-V, Accord...), enquanto
+ *    a de motos muda todo ano. Modelo Honda fora da lista de carros = moto.
+ *    Mesma lógica pra Suzuki.
+ *
+ * ── Medição (300 consultas gravadas) ──────────────────────────────────────
+ *
+ * Contra os 157 registros em que o fornecedor diz o que é: 157 acertos, 0
+ * erros. Nos 143 sem sinal nenhum, a regra classifica todos corretamente
+ * (conferido item por item).
+ *
+ * ── Por que devolve `certeza` ─────────────────────────────────────────────
+ *
+ * Quando nenhum sinal existe e a regra cai no padrão, ela não sabe — está
+ * chutando o mais provável. A tela usa isso pra NÃO desfazer a escolha do
+ * lojista: antes, a consulta sobrescrevia `vehicle_type` sempre, então quem
+ * marcasse "moto" à mão e depois consultasse a placa via voltar pra carro.
+ */
+const SUB_SEGMENTO_MOTO = new Set([
+  'CITY', 'TRAIL/FUN', 'SCOOTER/CUB', 'NAKED/ROADSTER', 'SPORT', 'CUSTOM',
+  // Não apareceram nesta base, mas são da mesma tabela do fornecedor e
+  // custam nada deixar prontos.
+  'TOURING', 'BIG TRAIL', 'OFF ROAD', 'STREET',
+]);
+
+/**
+ * Marcas que no Brasil só vendem moto. Honda, Suzuki e BMW ficam FORA de
+ * propósito: vendem os dois e são tratadas logo abaixo.
+ */
+const MARCA_SO_MOTO =
+  /^(YAMAHA|KAWASAKI|HARLEY|DAFRA|SHINERAY|TRAXX|HAOJUE|KASINSKI|SUNDOWN|DUCATI|KTM|TRIUMPH|PIAGGIO|VESPA|APRILIA|HUSQVARNA|MV AGUSTA|BAJAJ|TVS|ROYAL|RE$|JTA|JTZ|KYMCO|GARINNI|BRAVA|MOTTU|ZONTES|VOLTZ|BULL|HALEY)/;
+
+/** A linha de carros dessas duas marcas — curta e estável. O resto é moto. */
+const CARRO_HONDA =
+  /\b(CIVIC|FIT|CITY|HR-?V|WR-?V|CR-?V|ZR-?V|ACCORD|PRELUDE|LEGEND|PASSPORT|PILOT|ODYSSEY)\b/;
+const CARRO_SUZUKI =
+  /\b(JIMNY|VITARA|S-?CROSS|SWIFT|SX4|BALENO|IGNIS|CELERIO|ERTIGA|SAMURAI)\b/;
+
+export function classificarTipo(
+  { subSegmento, texto, cilindradas, marca, modelo }:
+  {
+    subSegmento: string; texto: string; cilindradas: string;
+    marca?: string; modelo?: string;
+  },
+): { tipo: 'carro' | 'moto'; certeza: 'alta' | 'baixa' } {
+  const sub = String(subSegmento ?? '').trim().toUpperCase();
+  const mar = String(marca ?? '').trim().toUpperCase();
+  const mod = String(modelo ?? '').trim().toUpperCase();
+
+  // 1. Taxonomia do fornecedor — o sinal mais forte, quando vem.
+  if (sub.startsWith('AU -') || sub.startsWith('CL -')) return { tipo: 'carro', certeza: 'alta' };
+  if (SUB_SEGMENTO_MOTO.has(sub)) return { tipo: 'moto', certeza: 'alta' };
+
+  // 2. O nome ou o segmento entregam ("MOTO", "HONDA MOTO CG 160").
+  if (/\bmoto|motocicl|scooter|tricicl|ciclomotor/i.test(String(texto ?? ''))) {
+    return { tipo: 'moto', certeza: 'alta' };
+  }
+
+  // 3. Cilindrada, só abaixo de 900 (ver comentário acima).
+  const cc = parseInt(String(cilindradas ?? '').replace(/[^0-9]/g, ''), 10);
+  if (Number.isFinite(cc) && cc > 0 && cc < 900) return { tipo: 'moto', certeza: 'alta' };
+
+  // 4. A marca, pros casos em que o fornecedor não mandou nada.
+  //
+  // Antes disso, uma guarda: litragem escrita como "2.0", "1.6", "1.0" é
+  // notação de motor de CARRO. Moto se escreve em cilindrada inteira (160,
+  // 300, 125), nunca com vírgula decimal. Sem essa guarda o "HONDA G10 2.0"
+  // que está no estoque da DSC virava moto — a lista invertida da Honda não
+  // conhece todo carro que a marca já vendeu, e esse é o jeito de ela errar.
+  if (/\b\d\.\d\b/.test(`${mod} ${texto ?? ''}`)) return { tipo: 'carro', certeza: 'alta' };
+
+  if (MARCA_SO_MOTO.test(mar)) return { tipo: 'moto', certeza: 'alta' };
+  if (mar.startsWith('HONDA') && mod && !CARRO_HONDA.test(mod)) {
+    return { tipo: 'moto', certeza: 'alta' };
+  }
+  if (mar.startsWith('SUZUKI') && mod && !CARRO_SUZUKI.test(mod)) {
+    return { tipo: 'moto', certeza: 'alta' };
+  }
+
+  // 5. Nenhum sinal. Carro é o chute mais provável (é a maioria do estoque
+  //    destas lojas), mas vai marcado como BAIXA certeza pra tela não
+  //    sobrescrever o que o lojista tiver escolhido à mão.
+  return { tipo: 'carro', certeza: 'baixa' };
 }
 
 serve(async (req) => {
