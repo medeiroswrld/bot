@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Send, CheckCircle2, Eye, XCircle, Loader2 } from 'lucide-react';
+import { ArrowLeft, Send, CheckCircle2, Eye, XCircle, Loader2, UserMinus } from 'lucide-react';
 import { useAppContext } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
 
@@ -10,6 +10,8 @@ const SEND_STATUS = {
     delivered: { label: 'Entregue',  color: '#0891b2', bg: '#ecfeff' },
     read:      { label: 'Lida',      color: '#059669', bg: '#ecfdf5' },
     failed:    { label: 'Falhou',    color: '#dc2626', bg: '#fef2f2' },
+    // Respondeu SAIR: não recebeu de propósito (migration 129). Não é falha.
+    descadastrado: { label: 'Pediu para sair', color: '#92400e', bg: '#fffbeb' },
 };
 
 const StatCard = ({ icon, label, value, color }) => (
@@ -60,7 +62,7 @@ const CampaignDetails = () => {
 
     const counts = sends.reduce((acc, s) => { acc[s.status] = (acc[s.status] || 0) + 1; return acc; }, {});
     const total = sends.length;
-    const done = (counts.sent || 0) + (counts.delivered || 0) + (counts.read || 0) + (counts.failed || 0);
+    const done = (counts.sent || 0) + (counts.delivered || 0) + (counts.read || 0) + (counts.failed || 0) + (counts.descadastrado || 0);
     const progress = total ? Math.round((done / total) * 100) : 0;
 
     return (
@@ -80,6 +82,9 @@ const CampaignDetails = () => {
                 <StatCard icon={<CheckCircle2 size={20} />} label="Entregues" value={(counts.delivered || 0) + (counts.read || 0)} color="#0891b2" />
                 <StatCard icon={<Eye size={20} />} label="Lidas" value={counts.read || 0} color="#059669" />
                 <StatCard icon={<XCircle size={20} />} label="Falharam" value={counts.failed || 0} color="#dc2626" />
+                {counts.descadastrado > 0 && (
+                    <StatCard icon={<UserMinus size={20} />} label="Pediram para sair" value={counts.descadastrado} color="#92400e" />
+                )}
             </div>
 
             {campaign?.status === 'sending' && (

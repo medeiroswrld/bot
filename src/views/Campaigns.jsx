@@ -7,6 +7,7 @@ import {
 import { useAppContext } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import { classificarIdade, DIAS_CLIENTE_NOVO } from '../lib/leads.js';
+import { normalizarTelefone } from '../lib/phone.js';
 
 const CAMP_STATUS = {
     draft:     { label: 'Rascunho',   color: '#64748b', bg: '#f1f5f9' },
@@ -27,6 +28,13 @@ const varCount = (tpl) => (tpl?.body_variables?.length ?? 0);
 // de propósito: "(15) 99999-9999" e "5515999999999" são a mesma pessoa, e a
 // tela tem que contar igual ao que o servidor vai mandar.
 const soDigitos = (p) => String(p ?? '').replace(/\D/g, '');
+
+// Chave pra comparar com quem respondeu SAIR (migration 129): ignora o nono
+// dígito, igual a `chaveTelefone` do servidor (_shared/telefone.ts).
+const chaveDescadastro = (p) => {
+    const n = normalizarTelefone(p);
+    return n.ok ? n.chave : soDigitos(p).replace(/^00/, '');
+};
 
 const StatusBadge = ({ status }) => {
     const c = CAMP_STATUS[status] ?? CAMP_STATUS.draft;
@@ -72,6 +80,22 @@ const CampaignWizard = ({ onClose }) => {
     // é o que faria a Meta recusar a mensagem inteira.
     const [headerImage, setHeaderImage] = useState('');
     const [jaReceberam, setJaReceberam] = useState(new Set());
+    // Quem respondeu SAIR. A loja só LÊ (RLS da 129); quem grava é o webhook.
+    const [descadastrados, setDescadastrados] = useState(new Set());
+
+    useEffect(() => {
+        let cancelado = false;
+        (async () => {
+            const { data, error } = await supabase
+                .from('contatos_descadastrados').select('telefone_chave');
+            if (cancelado) return;
+            // Falhou: o contador fica sem descontar, mas o servidor confere de
+            // novo antes de mandar — ninguém que saiu recebe por causa disso.
+            if (error) { console.error('[Campaigns] contatos_descadastrados:', error.message); return; }
+            setDescadastrados(new Set((data || []).map(r => r.telefone_chave)));
+        })();
+        return () => { cancelado = true; };
+    }, []);
 
     const template = approvedTemplates.find(t => t.id === templateId) || null;
 
@@ -267,12 +291,22 @@ const CampaignWizard = ({ onClose }) => {
 
     const duplicadosRemovidos = comTelefoneReal.length - unicos.length;
 
+    // Quem respondeu SAIR sai ANTES do teto, igual ao servidor. Lembrete de
+    // visita (público "quem agendou" + modelo UTILITY) não é oferta e passa.
+    const ehLembrete = audienceType === 'evento_agendados' && template?.category === 'UTILITY';
+    const semDescadastrados = useMemo(() => (
+        ehLembrete || !descadastrados.size
+            ? unicos
+            : unicos.filter((p) => !descadastrados.has(chaveDescadastro(p)))
+    ), [unicos, descadastrados, ehLembrete]);
+    const pediramParaSair = unicos.length - semDescadastrados.length;
+
     const audienceCount = useMemo(() => {
         const teto = Number(limite) || 0;
-        return teto > 0 ? Math.min(unicos.length, teto) : unicos.length;
-    }, [unicos, limite]);
+        return teto > 0 ? Math.min(semDescadastrados.length, teto) : semDescadastrados.length;
+    }, [semDescadastrados, limite]);
 
-    const cortadosPeloTeto = Math.max(0, unicos.length - audienceCount);
+    const cortadosPeloTeto = Math.max(0, semDescadastrados.length - audienceCount);
     const removidosPeloRefino = publicoBase.length - publicoFinal.length;
 
     const estCost = audienceCount * (COST_PER_CONV[template?.category] ?? 0.15);
@@ -576,6 +610,11 @@ const CampaignWizard = ({ onClose }) => {
                                     <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
                                         {duplicadosRemovidos} {duplicadosRemovidos === 1 ? 'cadastro repetido' : 'cadastros repetidos'} do mesmo telefone
                                         {' '}— cada pessoa recebe uma vez só
+                                    </div>
+                                )}
+                                {pediramParaSair > 0 && (
+                                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                                        {pediramParaSair} {pediramParaSair === 1 ? 'pediu' : 'pediram'} para não receber mais ofertas (respondeu SAIR)
                                     </div>
                                 )}
                                 {cortadosPeloTeto > 0 && (

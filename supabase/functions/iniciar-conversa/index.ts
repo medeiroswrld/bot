@@ -44,6 +44,7 @@ import {
 import { maskPhone } from '../_shared/maskPII.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
 import { buildCors } from '../_shared/cors.ts';
+import { estaDescadastrado } from '../_shared/descadastro.ts';
 
 // Margem sobre as 24h da Meta. Entre esta função decidir e a mensagem sair, o
 // relógio anda; e o `created_at` do banco e o da Meta não são o mesmo instante.
@@ -221,7 +222,7 @@ Deno.serve(async (req) => {
     // loja passaria, e a mensagem sairia pelo número desta.
     const { data: template } = await admin
       .from('message_templates')
-      .select('meta_template_name, language, body_text, header_type, header_content')
+      .select('meta_template_name, language, body_text, header_type, header_content, category')
       .eq('id', templateId)
       .eq('user_id', userId)
       .eq('status', 'approved')
@@ -229,6 +230,27 @@ Deno.serve(async (req) => {
 
     if (!template) {
       return json({ error: 'Template não encontrado ou ainda não aprovado pela Meta.' }, 400);
+    }
+
+    // Quem respondeu SAIR (migration 129) não recebe modelo de MARKETING nem
+    // pela mão do vendedor. Modelo UTILITY (lembrete, confirmação) passa, e
+    // texto livre dentro da janela também (caminho A, acima): a pessoa pediu
+    // pra não receber oferta, não pra não ser atendida. Se a consulta falhar,
+    // não manda.
+    if (String(template.category ?? '').toUpperCase() === 'MARKETING') {
+      let saiu: boolean;
+      try {
+        saiu = await estaDescadastrado(admin, userId, telefone);
+      } catch (e) {
+        console.error('[iniciar-conversa] não consegui conferir descadastro:', e instanceof Error ? e.message : String(e));
+        return json({ error: 'Não consegui conferir se esta pessoa pediu para não receber ofertas. Tente de novo em instantes.' }, 503);
+      }
+      if (saiu) {
+        return json({
+          error: 'Esta pessoa respondeu SAIR e pediu para não receber ofertas. Use um modelo de serviço (não de marketing) ou espere ela escrever.',
+          descadastrado: true,
+        }, 409);
+      }
     }
 
     const bodyParameters = montarParametros(variaveis, nome);

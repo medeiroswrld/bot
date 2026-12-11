@@ -27,6 +27,7 @@
 //   • dentro do horário em que a loja atende
 //   • respeita suspensão, plano sem bot e assinatura vencida
 //   • respeita a lista de números bloqueados da loja
+//   • não fala com quem respondeu SAIR (migration 129, só WhatsApp)
 //
 // As quatro primeiras vivem na view `conversas_para_followup` e aqui; as duas
 // últimas vêm de `botGuards`, compartilhadas com todo o resto.
@@ -36,6 +37,8 @@ import { sendMessage, resolveWhatsAppToken } from '../_shared/whatsapp.ts';
 import { enviarSocial } from '../_shared/social.ts';
 import { botPodeResponder, numeroBloqueado, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
 import { buildCors } from '../_shared/cors.ts';
+import { chavesDescadastradas } from '../_shared/descadastro.ts';
+import { chaveTelefone } from '../_shared/telefone.ts';
 
 const PADRAO = 'E aí, o que achou? Se bateu alguma dúvida sobre o carro, é só me chamar por aqui.';
 
@@ -175,7 +178,34 @@ Deno.serve(async (req) => {
     tokenSocial: Record<string, string>;
   }>();
 
-  let enviados = 0, pulados = 0, deVendedor = 0, trocadosPorEventoVencido = 0;
+  let enviados = 0, pulados = 0, deVendedor = 0, trocadosPorEventoVencido = 0, descadastrados = 0;
+
+  // Quem respondeu SAIR, por loja, numa consulta só. Isto importa mais do que
+  // parece: a confirmação do SAIR é a última palavra NOSSA na conversa, que é
+  // exatamente o que a view procura — sem esta trava, quem pediu pra sair
+  // seria o candidato perfeito pro follow-up.
+  //
+  // Só WhatsApp: Instagram e Messenger não têm SAIR (lá não existe disparo).
+  // Se a consulta de uma loja falhar, as conversas de WhatsApp DELA ficam pra
+  // próxima rodada (30 min); as outras lojas seguem.
+  const foraPorLoja = new Map<string, Set<string> | null>();
+  {
+    const telsPorLoja = new Map<string, string[]>();
+    for (const c of candidatas) {
+      if (String(c.channel ?? 'whatsapp') !== 'whatsapp') continue;
+      const uid = String(c.user_id);
+      if (!telsPorLoja.has(uid)) telsPorLoja.set(uid, []);
+      telsPorLoja.get(uid)!.push(String(c.customer_phone ?? ''));
+    }
+    for (const [uid, tels] of telsPorLoja) {
+      try {
+        foraPorLoja.set(uid, await chavesDescadastradas(supabase, uid, tels));
+      } catch (e) {
+        console.error(`[followup] user ${uid}: não consegui conferir descadastro — WhatsApp desta loja fica pra próxima rodada:`, e instanceof Error ? e.message : String(e));
+        foraPorLoja.set(uid, null);
+      }
+    }
+  }
 
   for (const c of candidatas) {
     const userId = String(c.user_id);
@@ -215,6 +245,13 @@ Deno.serve(async (req) => {
     const destino = String(c.customer_phone ?? '');
     if (!destino) { pulados++; continue; }
     if (numeroBloqueado(g.bot_blocked_numbers, destino)) { pulados++; continue; }
+
+    if (String(c.channel ?? 'whatsapp') === 'whatsapp') {
+      const fora = foraPorLoja.get(userId);
+      if (!fora) { pulados++; continue; }                      // consulta falhou
+      const chave = chaveTelefone(destino);
+      if (chave && fora.has(chave)) { descadastrados++; pulados++; continue; }
+    }
 
     const escrito = String(c.followup_mensagem ?? '').trim() || PADRAO;
     const seguro = await textoSeguro(supabase, userId, escrito, loja.nomeLoja);
@@ -306,12 +343,13 @@ Deno.serve(async (req) => {
   }
 
   console.log('[followup] rodada concluída', {
-    candidatas: candidatas.length, enviados, pulados, deVendedor, trocadosPorEventoVencido,
+    candidatas: candidatas.length, enviados, pulados, deVendedor, trocadosPorEventoVencido, descadastrados,
   });
   return json({
     candidatas: candidatas.length, enviados, pulados, de_vendedor: deVendedor,
     // Aparece na resposta pra quem chamar perceber que a loja tem texto velho
     // configurado, sem precisar caçar no log.
     trocados_por_evento_vencido: trocadosPorEventoVencido,
+    descadastrados,
   });
 });

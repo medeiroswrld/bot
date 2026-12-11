@@ -6,6 +6,7 @@ import { maskPhone } from '../_shared/maskPII.ts';
 
 import { buildCors } from '../_shared/cors.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
+import { chavesDescadastradas, filtrarDescadastrados, estaDescadastrado } from '../_shared/descadastro.ts';
 
 // Rate limit: ~1s entre envios pra não estourar o limite da Meta
 const DELAY_BETWEEN_SENDS_MS = 1100;
@@ -34,6 +35,20 @@ const DELAY_BETWEEN_SENDS_MS = 1100;
  * gente PRECISA entrar no próximo disparo.
  */
 const STATUS_RECEBIDO = ['sent', 'delivered', 'read'];
+
+/**
+ * Esta campanha é LEMBRETE de visita marcada, e não oferta?
+ *
+ * Quem respondeu SAIR pediu pra não receber oferta (migration 129). Lembrete
+ * de quem agendou visita é serviço — o cliente marcou e espera ser lembrado.
+ * Só passa quando as DUAS coisas batem: o público é "quem agendou" e o modelo
+ * é da categoria UTILITY na Meta. Um convite de feirão (MARKETING) mandado pra
+ * quem agendou continua bloqueado.
+ */
+function ehLembreteDeVisita(campaign: DB): boolean {
+  return campaign?.audience_type === 'evento_agendados'
+    && String(campaign?.template?.category ?? '').toUpperCase() === 'UTILITY';
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DB = any;
@@ -207,6 +222,7 @@ serve(async (req) => {
       const {
         lista, excluidosIdade, excluidosJaReceberam,
         excluidosDuplicados, excluidosPeloLimite, excluidosSemTelefone,
+        descadastrados,
       } = await refinarPublico(supabase, campaign, publicoBruto);
       recipients = lista;
 
@@ -218,13 +234,28 @@ serve(async (req) => {
         excluidosDuplicados, excluidosPeloLimite,
         // Quem nao tinha telefone de verdade (IGSID, lixo de importacao).
         excluidosSemTelefone,
+        // Quem respondeu SAIR. Vira linha `descadastrado` pra loja ver.
+        excluidosDescadastro: descadastrados.length,
       });
 
+      // Quem saiu vira linha `descadastrado` em campaign_sends: não é falha e
+      // não é envio, mas a loja precisa ver o número e a conta na tela.
+      const linhasDescadastro = descadastrados.map((r) => ({
+        campaign_id, customer_phone: r.phone, customer_name: r.name ?? null, lead_id: r.lead_id ?? null,
+        status: 'descadastrado',
+      }));
+
       if (recipients.length === 0) {
+        if (linhasDescadastro.length) {
+          const { error: errDesc } = await supabase.from('campaign_sends').insert(linhasDescadastro);
+          if (errDesc) console.error('[send-campaign] não gravou os descadastrados:', errDesc.message);
+        }
         await supabase.from('campaigns')
           .update({ status: 'completed', recipients_count: 0, completed_at: new Date().toISOString() })
           .eq('id', campaign_id);
-        return new Response(JSON.stringify({ message: 'Nenhum destinatário', sent: 0 }), {
+        return new Response(JSON.stringify({
+          message: 'Nenhum destinatário', sent: 0, total_descadastrados: linhasDescadastro.length,
+        }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
@@ -238,17 +269,64 @@ serve(async (req) => {
       }));
       // customer_name entra no select porque o registro da conversa usa ele — sem
       // isso a conversa nascia como "Sem nome" mesmo com o lead nomeado.
-      const { data: inseridos } = await supabase.from('campaign_sends')
-        .insert(sendsRows).select('id, customer_phone, customer_name');
+      //
+      // O erro é LIDO. Antes era descartado: um insert que falhasse deixava a
+      // campanha `sending` sem nenhuma linha, o cron fechava como concluída e
+      // ninguém via que nada tinha saído.
+      const { data: inseridos, error: errInsert } = await supabase.from('campaign_sends')
+        .insert([...sendsRows, ...linhasDescadastro])
+        .select('id, customer_phone, customer_name, status');
+
+      if (errInsert) {
+        console.error('[send-campaign] não gravou os destinatários:', errInsert.message);
+        await supabase.from('campaigns')
+          .update({ status: 'failed', completed_at: new Date().toISOString() })
+          .eq('id', campaign_id);
+        throw new Error(`Não consegui gravar os destinatários: ${errInsert.message}`);
+      }
 
       // Só o primeiro lote sai agora. O resto fica `pending` e o cron pega.
-      sends = (inseridos ?? []).slice(0, LOTE_ENVIO);
+      sends = (inseridos ?? []).filter((r: DB) => r.status === 'pending').slice(0, LOTE_ENVIO);
     }
 
     let sentCount = 0;
     let failedCount = 0;
+    let descadastradosNoLote = 0;
+    let paradoPorErro: string | null = null;
+    const lembrete = ehLembreteDeVisita(campaign);
 
     for (const send of sends ?? []) {
+      // SAIR entre um lote e outro (ou durante este): confere de novo logo
+      // antes de mandar. Se a consulta falhar, NÃO manda — para o lote e deixa
+      // o resto `pending` pro cron tentar depois. Mandar oferta pra quem pediu
+      // pra sair é pior do que atrasar a campanha.
+      if (!lembrete) {
+        let saiu = false;
+        try {
+          saiu = await estaDescadastrado(supabase, campaign.user_id, send.customer_phone);
+        } catch (e) {
+          paradoPorErro = e instanceof Error ? e.message : String(e);
+          console.error('[send-campaign] lote interrompido — não consegui conferir descadastro:', paradoPorErro);
+          break;
+        }
+        if (saiu) {
+          const { error: errMarca } = await supabase.from('campaign_sends')
+            .update({ status: 'descadastrado' })
+            .eq('id', send.id)
+            .eq('status', 'pending');
+          if (errMarca) {
+            // Não manda de qualquer jeito: a linha fica `pending` e volta a
+            // ser conferida (e pulada) na próxima rodada.
+            paradoPorErro = errMarca.message;
+            console.error('[send-campaign] não marquei descadastrado — lote interrompido:', errMarca.message);
+            break;
+          }
+          descadastradosNoLote++;
+          console.log(`[send-campaign] ${maskPhone(send.customer_phone)} respondeu SAIR — pulado`);
+          continue;
+        }
+      }
+
       try {
         const recipient = recipients.find((r) => r.phone === send.customer_phone);
         const bodyParameters = buildTemplateParameters(campaign.template_variables, recipient);
@@ -309,6 +387,7 @@ serve(async (req) => {
     const restantes = await contar('pending');
     const totalEnviados = (await contar('sent')) + (await contar('delivered')) + (await contar('read'));
     const totalFalhas   = await contar('failed');
+    const totalDescadastrados = await contar('descadastrado');
 
     await supabase.from('campaigns')
       .update({
@@ -320,16 +399,20 @@ serve(async (req) => {
       .eq('id', campaign_id);
 
     console.log('[send-campaign] lote concluido', {
-      loteEnviado: sentCount, loteFalhas: failedCount, restantes, totalEnviados, totalFalhas,
+      loteEnviado: sentCount, loteFalhas: failedCount, loteDescadastrados: descadastradosNoLote,
+      restantes, totalEnviados, totalFalhas, totalDescadastrados, paradoPorErro,
     });
 
     return new Response(JSON.stringify({
-      success: true,
+      success: !paradoPorErro,
       lote_enviado: sentCount,
       lote_falhas: failedCount,
+      lote_descadastrados: descadastradosNoLote,
       restantes,
       total_enviados: totalEnviados,
       total_falhas: totalFalhas,
+      total_descadastrados: totalDescadastrados,
+      ...(paradoPorErro ? { aviso: 'Envio pausado: não consegui conferir quem pediu pra sair. Tento de novo em alguns minutos.' } : {}),
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
@@ -365,6 +448,7 @@ async function refinarPublico(
   excluidosDuplicados: number;
   excluidosPeloLimite: number;
   excluidosSemTelefone: number;
+  descadastrados: Recipient[];
 }> {
   const filter = campaign.audience_filter ?? {};
   let lista = recipients;
@@ -503,6 +587,27 @@ async function refinarPublico(
     }
   }
 
+  // ── 3. QUEM RESPONDEU SAIR ────────────────────────────────────────────────
+  //
+  // Migration 129. Vem ANTES do teto de propósito: quem saiu não pode ocupar
+  // vaga do limite diário e deixar de fora alguém que quer receber.
+  //
+  // Comparação pela chave do telefone (sem o nono dígito): a Meta manda o
+  // número do SAIR como 5515XXXXXXXX e o lead pode estar como 55159XXXXXXXX.
+  //
+  // Erro na consulta LANÇA (`chavesDescadastradas`): a campanha não começa.
+  // Seguir com lista vazia mandaria oferta pra quem pediu pra sair.
+  //
+  // Lembrete de visita (público "quem agendou" + modelo UTILITY) não passa
+  // por aqui — ver `ehLembreteDeVisita`.
+  let descadastrados: Recipient[] = [];
+  if (!ehLembreteDeVisita(campaign) && lista.length) {
+    const fora = await chavesDescadastradas(supabase, campaign.user_id, lista.map((r) => r.phone));
+    const { manter, retirados } = filtrarDescadastrados(lista, (r) => r.phone, fora);
+    lista = manter;
+    descadastrados = retirados;
+  }
+
   // ── 4. TETO POR DISPARO ───────────────────────────────────────────────────
   //
   // `audience_filter.limite` (não precisa de coluna: o campo já é JSONB).
@@ -526,6 +631,7 @@ async function refinarPublico(
   return {
     lista, excluidosIdade, excluidosJaReceberam,
     excluidosDuplicados, excluidosPeloLimite, excluidosSemTelefone,
+    descadastrados,
   };
 }
 

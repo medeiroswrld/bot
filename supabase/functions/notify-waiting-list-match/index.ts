@@ -6,6 +6,7 @@ import { maskPhone } from '../_shared/maskPII.ts';
 
 import { buildCors } from '../_shared/cors.ts';
 import { dinheiro, numero } from '../_shared/dinheiro.ts';
+import { chavesDescadastradas, filtrarDescadastrados } from '../_shared/descadastro.ts';
 
 
 // Troca {{1}}, {{2}}… pelos valores que foram realmente enviados.
@@ -205,10 +206,24 @@ serve(async (req) => {
       });
     }
 
+    // Quem respondeu SAIR (migration 129) não recebe o aviso. O interesse fica
+    // como está (ativo): se a pessoa mandar VOLTAR, o próximo carro que casar
+    // avisa normalmente. Se a consulta falhar, NADA sai — o erro cai no catch
+    // e a tela mostra; mandar oferta pra quem saiu é pior do que não avisar.
+    const fora = await chavesDescadastradas(
+      supabase, car.user_id, interests.map((i: { customer_phone: string }) => i.customer_phone),
+    );
+    const { manter: aAvisar, retirados } = filtrarDescadastrados(
+      interests, (i: { customer_phone: string }) => i.customer_phone, fora,
+    );
+    for (const r of retirados) {
+      console.log('[notify-waiting-list] pulado (respondeu SAIR):', maskPhone(r.customer_phone));
+    }
+
     let sent = 0;
     let failed = 0;
 
-    for (const interest of interests) {
+    for (const interest of aAvisar) {
       const firstName = String(interest.customer_name ?? 'cliente').split(' ')[0];
       try {
         console.log('[notify-waiting-list] enviando para', maskPhone(interest.customer_phone), 'modelo:', interest.model);
@@ -262,9 +277,9 @@ serve(async (req) => {
       await new Promise((r) => setTimeout(r, 1100));
     }
 
-    if (auto) console.log(`[auto-notify] car=${car_id} sent=${sent} failed=${failed}`);
-    console.log('[notify-waiting-list] concluído:', { sent, failed, car_id });
-    return new Response(JSON.stringify({ sent, failed }), {
+    if (auto) console.log(`[auto-notify] car=${car_id} sent=${sent} failed=${failed} descadastrados=${retirados.length}`);
+    console.log('[notify-waiting-list] concluído:', { sent, failed, descadastrados: retirados.length, car_id });
+    return new Response(JSON.stringify({ sent, failed, descadastrados: retirados.length }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
 

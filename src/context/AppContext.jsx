@@ -1519,8 +1519,8 @@ export const AppProvider = ({ children }) => {
       }
       if (user?.id) await fetchVehicleInterests(user.id);
       addToast(opts.auto
-        ? `${data.sent} cliente(s) avisado(s) automaticamente sobre ${opts.carName || 'o carro'}${data.failed ? ` (${data.failed} falha)` : ''}.`
-        : `${data.sent} aviso(s) enviado(s)${data.failed ? `, ${data.failed} falha(s)` : ''}.`, 'success');
+        ? `${data.sent} cliente(s) avisado(s) automaticamente sobre ${opts.carName || 'o carro'}${data.failed ? ` (${data.failed} falha)` : ''}${data.descadastrados ? `, ${data.descadastrados} pediram para não receber ofertas` : ''}.`
+        : `${data.sent} aviso(s) enviado(s)${data.failed ? `, ${data.failed} falha(s)` : ''}${data.descadastrados ? `, ${data.descadastrados} pediram para não receber ofertas` : ''}.`, 'success');
       return true;
     } catch (e) {
       console.error('[INTERESTS] notify erro:', e);
@@ -1680,11 +1680,14 @@ export const AppProvider = ({ children }) => {
       const enviados  = Number(data?.total_enviados ?? data?.sent ?? 0);
       const falhas    = Number(data?.total_falhas   ?? data?.failed ?? 0);
       const restantes = Number(data?.restantes ?? 0);
+      const sairam    = Number(data?.total_descadastrados ?? 0);
+      const textoSair = sairam > 0 ? ` ${sairam} pediram para não receber ofertas e ficaram de fora.` : '';
 
+      if (data?.aviso) addToast(data.aviso, 'error');
       addToast(
         restantes > 0
-          ? `Lote enviado: ${enviados} no total, ${falhas} falha(s). Faltam ${restantes} — o envio continua.`
-          : `Disparo concluído: ${enviados} enviada(s), ${falhas} falha(s).`,
+          ? `Lote enviado: ${enviados} no total, ${falhas} falha(s). Faltam ${restantes} — o envio continua.${textoSair}`
+          : `Disparo concluído: ${enviados} enviada(s), ${falhas} falha(s).${textoSair}`,
         'success',
       );
       return true;

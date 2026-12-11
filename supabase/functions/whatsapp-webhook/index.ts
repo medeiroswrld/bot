@@ -1,10 +1,11 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { timingSafeEqual } from 'https://deno.land/std@0.224.0/crypto/timing_safe_equal.ts';
-import { parseInboundMessage, sendMessage, resolveWhatsAppToken, variantesTelefoneBR } from '../_shared/whatsapp.ts';
+import { parseInboundMessage, sendMessage, sendMessageComId, resolveWhatsAppToken, variantesTelefoneBR } from '../_shared/whatsapp.ts';
 import { maskPhone } from '../_shared/maskPII.ts';
 import { botPodeResponder, numeroBloqueado, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
 import { detectarAtendente } from '../_shared/atendente.ts';
+import { lerComando, aplicarComando, CONFIRMACAO, type Comando } from '../_shared/descadastro.ts';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -35,6 +36,109 @@ async function computeHmac(secret: string, data: string): Promise<string> {
   return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+// ─── SAIR / PARAR / VOLTAR ────────────────────────────────────────────────────
+//
+// Os modelos de disparo prometem "responda SAIR" e nada cumpria. Esta função
+// grava/apaga o descadastro, confirma pro cliente e garante que o assistente
+// NÃO responda a mensagem. Devolve true quando tratou (o webhook encerra) e
+// false quando é VOLTAR de quem nunca saiu (segue como texto comum).
+//
+// ── Por que queimar a chave do lote ───────────────────────────────────────
+//
+// Não chamar o process-conversation aqui não basta. Se o cliente mandou "qual
+// o valor?" e, segundos depois, "SAIR", a rodada da primeira mensagem já está
+// esperando o silêncio de 14s e, quando acordar, monta o lote com a ÚLTIMA
+// mensagem do cliente — o SAIR — e responderia a ele. Gravar o id do SAIR em
+// `last_handled_msg_id` faz essa rodada desistir pela trava que já existe
+// (passo 3.7). Se a rodada já passou da trava e está escrevendo, essa última
+// resposta ainda sai: é o limite conhecido.
+//
+// ── Por que upsert na confirmação ─────────────────────────────────────────
+//
+// Mesma corrida do `gravarBalao` do process-conversation: o eco do nosso
+// envio pode chegar antes da linha existir e virar "atendente" (role agent +
+// conversa em human). O upsert por wa_message_id corrige a linha e o bloco
+// seguinte devolve o status. Ver reference_bot_calado_concorrencia.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function tratarComandoDescadastro(p: {
+  supabase: any;
+  userId: string;
+  from: string;
+  phoneNumberId: string;
+  comando: Comando;
+  conversa: { id: string; status?: string | null };
+  mensagemId: string | null;
+  settings: { suspenso?: boolean | null; bot_blocked_numbers?: unknown } | null;
+}): Promise<boolean> {
+  const { supabase, userId, from, phoneNumberId, comando, conversa, mensagemId, settings } = p;
+
+  const resultado = await aplicarComando(supabase, userId, from, comando);
+  if (resultado === 'nao_estava') return false;
+
+  if (mensagemId) {
+    const { error } = await supabase.from('conversations')
+      .update({ last_handled_msg_id: mensagemId })
+      .eq('id', conversa.id);
+    if (error) console.warn('[WH-sair] não marcou a chave do lote:', error.message);
+  }
+
+  if (resultado === 'erro') {
+    // NÃO confirma: dizer "pronto, você saiu" sem ter gravado é a pior saída.
+    // Vai pra pendente pra alguém da loja ver o pedido e, se for o caso,
+    // o cliente mandar de novo.
+    console.error(`[WH-sair] falha ao gravar ${comando} — sem confirmação (${maskPhone(from)})`);
+    await supabase.from('conversations')
+      .update({ status: 'pending' })
+      .eq('id', conversa.id)
+      .neq('status', 'human');
+    return true;
+  }
+
+  // Loja suspensa e número bloqueado não recebem NADA automático. O
+  // descadastro já está gravado; só falta a confirmação.
+  if (settings?.suspenso === true || numeroBloqueado(settings?.bot_blocked_numbers, from)) {
+    console.log(`[WH-sair] ${resultado} gravado, sem confirmação (loja suspensa ou número bloqueado) — ${maskPhone(from)}`);
+    return true;
+  }
+
+  const texto = CONFIRMACAO[resultado];
+  const token = await resolveWhatsAppToken(supabase, userId);
+  const envio = await sendMessageComId(from, texto, phoneNumberId || undefined, token);
+
+  const linha = {
+    conversation_id: conversa.id,
+    role: 'bot',
+    content: texto,
+    wa_message_id: envio.wamid,
+    wa_status: envio.ok ? 'sent' : 'failed',
+  };
+  const { error: gravErr } = envio.wamid
+    ? await supabase.from('messages').upsert(linha, { onConflict: 'wa_message_id' })
+    : await supabase.from('messages').insert(linha);
+  if (gravErr) console.error('[WH-sair] confirmação enviada mas não gravada:', gravErr.message);
+
+  await supabase.from('conversations')
+    .update({ last_message_at: new Date().toISOString() })
+    .eq('id', conversa.id);
+
+  // Desfaz o "humano" que o eco da confirmação possa ter causado. Só quando a
+  // conversa NÃO estava com humano antes e ninguém assumiu de verdade.
+  if (conversa.status !== 'human') {
+    const { data: depois } = await supabase.from('conversations')
+      .select('status, atendente')
+      .eq('id', conversa.id)
+      .maybeSingle();
+    if (depois?.status === 'human' && !depois?.atendente) {
+      await supabase.from('conversations')
+        .update({ status: conversa.status || 'bot' })
+        .eq('id', conversa.id);
+    }
+  }
+
+  console.log(`[WH-sair] ${resultado} — confirmação ${envio.ok ? 'enviada' : 'FALHOU'} (${maskPhone(from)})`);
+  return true;
 }
 
 // ─── status updates de campanhas (sent/delivered/read/failed) ──────────────────
@@ -787,17 +891,35 @@ ${legendaEco}` : `${marcador} ${url}`;
 
   // 9a. Mensagem de TEXTO — fluxo normal
   if (msg.type === 'text') {
-    const { error: msgErr } = await supabase.from('messages').insert({
+    const { data: msgSalva, error: msgErr } = await supabase.from('messages').insert({
       conversation_id: upsertedConv.id,
       role: 'customer',
       content: text,
       wa_message_id: waMessageId,
-    });
+    }).select('id').single();
     if (msgErr) {
       console.error('[WH] Erro ao salvar mensagem:', msgErr);
       return ok();
     }
     avisarNoCelular(userId, senderName || upsertedConv.customer_name || '', text, upsertedConv.id);
+
+    // SAIR / PARAR / VOLTAR — descadastro de oferta (migration 129).
+    //
+    // Vem ANTES da lista de bloqueio e do horário de propósito: o pedido de
+    // sair vale com o bot desligado, de madrugada e em número bloqueado. Só a
+    // CONFIRMAÇÃO depende da loja (suspensa e número bloqueado não recebem
+    // nada automático). Detalhes e casos em `tratarComandoDescadastro`.
+    const comando = lerComando(text);
+    if (comando) {
+      const tratado = await tratarComandoDescadastro({
+        supabase, userId, from, phoneNumberId, comando,
+        conversa: upsertedConv as { id: string; status?: string | null },
+        mensagemId: (msgSalva as { id?: string } | null)?.id ?? null,
+        settings: settings as { suspenso?: boolean | null; bot_blocked_numbers?: unknown },
+      });
+      if (tratado) return ok();
+      // 'nao_estava' (VOLTAR de quem nunca saiu): segue o fluxo normal abaixo
+    }
 
     // Bot desligado ou fora da janela: a mensagem JA foi salva acima e a
     // conversa vai pra 'pendente'. Ficar so em silencio perderia o

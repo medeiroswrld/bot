@@ -6,6 +6,7 @@ import { maskPhone } from '../_shared/maskPII.ts';
 
 import { buildCors } from '../_shared/cors.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
+import { chavesDescadastradas, filtrarDescadastrados } from '../_shared/descadastro.ts';
 
 serve(async (req) => {
   const corsHeaders = buildCors(req);
@@ -54,6 +55,7 @@ serve(async (req) => {
 
     let totalSent = 0;
     let totalFailed = 0;
+    let totalDescadastrados = 0;
 
     for (const settings of settingsList) {
       const { dia: curDay, mes: curMonth } = diaMesLocal(String(settings.timezone ?? ''));
@@ -81,13 +83,28 @@ serve(async (req) => {
         .not('birth_date', 'is', null)
         .not('phone', 'is', null);
 
-      const aniversariantes = (leads ?? []).filter((l: { birth_date: string }) => {
+      const doDia = (leads ?? []).filter((l: { birth_date: string }) => {
         // birth_date é 'YYYY-MM-DD' — compara mês/dia direto sem timezone
         const [, m, d] = String(l.birth_date).split('-').map(Number);
         return m === curMonth && d === curDay;
       });
 
-      console.log(`[birthday] user ${settings.user_id}: ${aniversariantes.length} aniversariante(s) hoje (${curDay}/${curMonth})`);
+      // Quem respondeu SAIR não recebe parabéns de loja (é mensagem de
+      // relacionamento, categoria de marketing). Se a consulta falhar, pula
+      // ESTA loja hoje — as outras seguem. Amanhã não é mais aniversário, e
+      // tudo bem: melhor perder um parabéns do que mandar pra quem pediu pra
+      // não receber.
+      let fora: Set<string>;
+      try {
+        fora = await chavesDescadastradas(supabase, settings.user_id, doDia.map((l: { phone: string }) => l.phone));
+      } catch (e) {
+        console.error(`[birthday] user ${settings.user_id}: não consegui conferir descadastro — loja pulada hoje:`, e instanceof Error ? e.message : String(e));
+        continue;
+      }
+      const { manter: aniversariantes, retirados } = filtrarDescadastrados(doDia, (l: { phone: string }) => l.phone, fora);
+      totalDescadastrados += retirados.length;
+
+      console.log(`[birthday] user ${settings.user_id}: ${aniversariantes.length} aniversariante(s) hoje (${curDay}/${curMonth}), ${retirados.length} pediram pra sair`);
 
       // O template aniversario_cliente tem 2 variáveis ({{1}} nome, {{2}} empresa).
       // Mandar 1 só fazia a Meta rejeitar por contagem de parâmetros — o envio
@@ -118,7 +135,7 @@ serve(async (req) => {
       }
     }
 
-    return new Response(JSON.stringify({ sent: totalSent, failed: totalFailed }), {
+    return new Response(JSON.stringify({ sent: totalSent, failed: totalFailed, descadastrados: totalDescadastrados }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
 
