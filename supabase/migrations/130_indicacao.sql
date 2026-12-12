@@ -339,6 +339,16 @@ create index if not exists indicacoes_campanha on public.indicacoes (campanha_id
 comment on table public.indicacoes is
   'Amigo indicado. pendente → confirmada (mandou o código IND- do próprio WhatsApp) ou invalida (com motivo). situacao_follow é métrica e NUNCA pontua.';
 
+-- Origem do cadastro (HMAC do IP com chave do servidor, nunca o IP). Serve pra
+-- limitar tentativas na Edge Function e pro alerta de "muitos cadastros do
+-- mesmo aparelho". Adicionada aqui (e não no create) pra rodar em cima de
+-- uma 130 parcial.
+alter table public.indicacoes add column if not exists origem_hash text;
+alter table public.indicacao_participantes add column if not exists origem_hash text;
+create index if not exists indicacoes_origem_recente on public.indicacoes (origem_hash, criado_em);
+create index if not exists indicacao_participantes_origem_recente
+  on public.indicacao_participantes (origem_hash, criado_em);
+
 -- ─── indicacao_revisoes ─────────────────────────────────────────────────────
 
 create table if not exists public.indicacao_revisoes (

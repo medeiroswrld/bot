@@ -30,6 +30,9 @@ const Financiamento = lazy(() => import('./views/Financiamento.jsx'));
 const Templates    = lazy(() => import('./views/Templates.jsx'));
 const Campaigns    = lazy(() => import('./views/Campaigns.jsx'));
 const CampaignDetails = lazy(() => import('./views/CampaignDetails.jsx'));
+const Indicacoes   = lazy(() => import('./views/Indicacoes.jsx'));
+// Páginas públicas da campanha de indicação (sem login). Ver IndicacaoPublica.jsx.
+const IndicacaoPublica = lazy(() => import('./views/publico/IndicacaoPublica.jsx'));
 const Financeiro   = lazy(() => import('./views/Financeiro.jsx'));
 const Anuncios     = lazy(() => import('./views/Anuncios.jsx'));
 const Plano        = lazy(() => import('./views/Plano.jsx'));
@@ -76,6 +79,7 @@ const NAV_ITEMS = [
     name: 'Marketing', icon: <Megaphone size={18} />,       path: '/campanhas',
     tabs: [
       { name: 'Disparos em massa', path: '/campanhas' },
+      { name: 'Indicações', path: '/indicacoes' },
       { name: 'Templates', path: '/templates' },
       { name: 'Anúncios',  path: '/anuncios' },
     ],
@@ -641,6 +645,7 @@ const AuthenticatedApp = () => {
               <Route path="/templates"     element={<Templates />} />
               <Route path="/campanhas"     element={<Campaigns />} />
               <Route path="/campanhas/:id" element={<CampaignDetails />} />
+              <Route path="/indicacoes"    element={<Indicacoes />} />
               <Route path="/assistente"               element={<AbaComportamento />} />
               <Route path="/assistente/conhecimento"  element={<AbaConhecimento />} />
               <Route path="/assistente/canais"        element={<AbaCanais />} />
@@ -764,6 +769,18 @@ function App() {
     return (
       <Suspense fallback={<LoadingScreen />}>
         <PlanosPublico />
+      </Suspense>
+    );
+  }
+
+  // Campanha de indicação: o link que o cliente manda pros amigos. Quem abre
+  // NÃO tem conta, então fica fora do AppProvider e do login, como /planos.
+  // Os dados vêm da Edge Function `indicacao-publica`; o navegador nunca lê
+  // as tabelas direto.
+  if (typeof window !== 'undefined' && /^\/(i|participar|posicao)\/[^/]+\/?$/.test(window.location.pathname)) {
+    return (
+      <Suspense fallback={<LoadingScreen />}>
+        <IndicacaoPublica />
       </Suspense>
     );
   }

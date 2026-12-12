@@ -6,6 +6,7 @@ import { maskPhone } from '../_shared/maskPII.ts';
 import { botPodeResponder, numeroBloqueado, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
 import { detectarAtendente } from '../_shared/atendente.ts';
 import { lerComando, aplicarComando, CONFIRMACAO, type Comando } from '../_shared/descadastro.ts';
+import { extrairCodigo, respostaConfirmacao, type CodigoIndicacao } from '../_shared/indicacao.ts';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -103,7 +104,30 @@ async function tratarComandoDescadastro(p: {
     return true;
   }
 
-  const texto = CONFIRMACAO[resultado];
+  const enviada = await responderSemRobo({
+    supabase, userId, from, phoneNumberId, conversa, texto: CONFIRMACAO[resultado], tag: 'WH-sair',
+  });
+  console.log(`[WH-sair] ${resultado} — confirmação ${enviada ? 'enviada' : 'FALHOU'} (${maskPhone(from)})`);
+  return true;
+}
+
+// Resposta automática que NÃO passa pelo robô (SAIR/VOLTAR e confirmação de
+// indicação). Manda, grava na conversa e desfaz o "humano" que o eco do
+// próprio envio possa causar. Devolve se a Meta aceitou o envio.
+//
+// Upsert por wa_message_id: o eco pode chegar antes da linha existir e virar
+// "atendente" (role agent + conversa em human). Ver reference_bot_calado_concorrencia.
+async function responderSemRobo(p: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any;
+  userId: string;
+  from: string;
+  phoneNumberId: string;
+  conversa: { id: string; status?: string | null };
+  texto: string;
+  tag: string;
+}): Promise<boolean> {
+  const { supabase, userId, from, phoneNumberId, conversa, texto, tag } = p;
   const token = await resolveWhatsAppToken(supabase, userId);
   const envio = await sendMessageComId(from, texto, phoneNumberId || undefined, token);
 
@@ -117,13 +141,13 @@ async function tratarComandoDescadastro(p: {
   const { error: gravErr } = envio.wamid
     ? await supabase.from('messages').upsert(linha, { onConflict: 'wa_message_id' })
     : await supabase.from('messages').insert(linha);
-  if (gravErr) console.error('[WH-sair] confirmação enviada mas não gravada:', gravErr.message);
+  if (gravErr) console.error(`[${tag}] resposta enviada mas não gravada:`, gravErr.message);
 
   await supabase.from('conversations')
     .update({ last_message_at: new Date().toISOString() })
     .eq('id', conversa.id);
 
-  // Desfaz o "humano" que o eco da confirmação possa ter causado. Só quando a
+  // Desfaz o "humano" que o eco da resposta possa ter causado. Só quando a
   // conversa NÃO estava com humano antes e ninguém assumiu de verdade.
   if (conversa.status !== 'human') {
     const { data: depois } = await supabase.from('conversations')
@@ -136,9 +160,72 @@ async function tratarComandoDescadastro(p: {
         .eq('id', conversa.id);
     }
   }
+  return envio.ok;
+}
 
-  console.log(`[WH-sair] ${resultado} — confirmação ${envio.ok ? 'enviada' : 'FALHOU'} (${maskPhone(from)})`);
-  return true;
+// ── Confirmação da campanha de indicação (IND-/PAR-) ──────────────────────
+//
+// O cliente manda o código pelo wa.me. Quem decide se vale é o banco
+// (`indicacao_confirmar` / `indicacao_participar_confirmar`, migration 130),
+// numa transação só: mensagem repetida ou duas simultâneas não pontuam duas
+// vezes. O telefone que vale é o `from` da Meta, nunca o digitado.
+//
+// Vem DEPOIS de salvar a mensagem e ANTES do bloqueio, do horário e do robô:
+// confirma com o robô desligado e não dispara resposta de venda. As próximas
+// mensagens seguem o atendimento normal.
+//
+// "Contato antigo" é decidido no banco pela data de criação do lead comparada
+// ao início da campanha. O lead que este webhook cria na hora nasce DEPOIS do
+// início, então não conta como antigo; um cliente que já existia antes
+// continua antigo, porque a data dele não muda.
+async function tratarCodigoIndicacao(p: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any;
+  userId: string;
+  from: string;
+  phoneNumberId: string;
+  codigo: CodigoIndicacao;
+  conversa: { id: string; status?: string | null };
+  mensagemId: string | null;
+  settings: { suspenso?: boolean | null; bot_blocked_numbers?: unknown } | null;
+}): Promise<void> {
+  const { supabase, userId, from, phoneNumberId, codigo, conversa, mensagemId, settings } = p;
+
+  const funcao = codigo.tipo === 'IND' ? 'indicacao_confirmar' : 'indicacao_participar_confirmar';
+  const { data, error } = await supabase.rpc(funcao, {
+    p_user_id: userId, p_codigo: codigo.codigo, p_telefone: from,
+  });
+
+  // Aborta uma rodada do robô que já estivesse em andamento pra esta conversa.
+  if (mensagemId) {
+    const { error: e } = await supabase.from('conversations')
+      .update({ last_handled_msg_id: mensagemId })
+      .eq('id', conversa.id);
+    if (e) console.warn('[WH-indicacao] não marcou a chave do lote:', e.message);
+  }
+
+  if (error) {
+    // Banco sem a migration 130 ou fora do ar: não responde "confirmado" sem
+    // ter gravado. Vai pra pendente pra alguém da loja ver.
+    console.error(`[WH-indicacao] ${funcao} falhou (${maskPhone(from)}):`, error.message);
+    await supabase.from('conversations')
+      .update({ status: 'pending' })
+      .eq('id', conversa.id)
+      .neq('status', 'human');
+    return;
+  }
+
+  const resultado = (data ?? {}) as { resultado?: string };
+  console.log(`[WH-indicacao] ${codigo.tipo} → ${resultado.resultado ?? '?'} (${maskPhone(from)})`);
+
+  // Loja suspensa e número bloqueado não recebem nada automático; o resultado
+  // já está gravado.
+  if (settings?.suspenso === true || numeroBloqueado(settings?.bot_blocked_numbers, from)) return;
+
+  const texto = respostaConfirmacao(codigo.tipo, resultado);
+  if (texto) {
+    await responderSemRobo({ supabase, userId, from, phoneNumberId, conversa, texto, tag: 'WH-indicacao' });
+  }
 }
 
 // ─── status updates de campanhas (sent/delivered/read/failed) ──────────────────
@@ -919,6 +1006,19 @@ ${legendaEco}` : `${marcador} ${url}`;
       });
       if (tratado) return ok();
       // 'nao_estava' (VOLTAR de quem nunca saiu): segue o fluxo normal abaixo
+    }
+
+    // Código da campanha de indicação (IND-/PAR-). Não chama o robô nesta
+    // mensagem. Ver `tratarCodigoIndicacao`.
+    const codigoIndicacao = extrairCodigo(text);
+    if (codigoIndicacao) {
+      await tratarCodigoIndicacao({
+        supabase, userId, from, phoneNumberId, codigo: codigoIndicacao,
+        conversa: upsertedConv as { id: string; status?: string | null },
+        mensagemId: (msgSalva as { id?: string } | null)?.id ?? null,
+        settings: settings as { suspenso?: boolean | null; bot_blocked_numbers?: unknown },
+      });
+      return ok();
     }
 
     // Bot desligado ou fora da janela: a mensagem JA foi salva acima e a

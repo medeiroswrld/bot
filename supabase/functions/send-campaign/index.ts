@@ -7,6 +7,7 @@ import { maskPhone } from '../_shared/maskPII.ts';
 import { buildCors } from '../_shared/cors.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
 import { chavesDescadastradas, filtrarDescadastrados, estaDescadastrado } from '../_shared/descadastro.ts';
+import { linkIndicacao } from '../_shared/indicacao.ts';
 
 // Rate limit: ~1s entre envios pra não estourar o limite da Meta
 const DELAY_BETWEEN_SENDS_MS = 1100;
@@ -60,6 +61,17 @@ interface Recipient {
   // preenche a mesma variável para todo mundo e quem marcou quinta receberia
   // "sábado às 14h".
   appointment_date?: string | null; appointment_time?: string | null;
+  // Link pessoal da campanha de indicação ({{link_indicacao}}). Preenchido no
+  // laço de envio, por telefone — ver `garantirLinkIndicacao`.
+  link_indicacao?: string | null;
+}
+
+/** O disparo usa {{link_indicacao}} em alguma variável do corpo? */
+function usaLinkIndicacao(templateVars: DB): boolean {
+  if (!templateVars) return false;
+  return Object.keys(templateVars)
+    .filter((k) => /^\d+$/.test(k))
+    .some((k) => String(templateVars[k] ?? '').includes('{{link_indicacao}}'));
 }
 
 serve(async (req) => {
@@ -164,6 +176,66 @@ serve(async (req) => {
       }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
+    // ── Campanha de indicação ({{link_indicacao}}) ────────────────────────
+    //
+    // `template_variables.indicacao_campanha_id` diz de qual campanha é o
+    // link. Chave que não é número já é ignorada na montagem do corpo, então
+    // guardar o id ali não quebra o envio de campanha antiga.
+    //
+    // Só sai com a campanha `ativa` e dentro do período. Em `teste`, só pra
+    // telefones avulsos (a loja testando nos próprios números). Conferido
+    // também na retomada: campanha encerrada no meio para o resto da fila.
+    const indicacaoId = String(campaign.template_variables?.indicacao_campanha_id ?? '').trim();
+    const comLink = usaLinkIndicacao(campaign.template_variables);
+    let indicacao: DB = null;
+
+    if (comLink || indicacaoId) {
+      const recusar = (msg: string) => new Response(JSON.stringify({ error: msg }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+      if (!indicacaoId) {
+        return recusar('O texto usa {{link_indicacao}}, mas nenhuma campanha de indicação foi escolhida. Nada foi enviado.');
+      }
+      const { data: ind, error: indErr } = await supabase
+        .from('indicacao_campanhas')
+        .select('id, user_id, nome, status, inicio, fim, base_url')
+        .eq('id', indicacaoId)
+        .maybeSingle();
+      if (indErr) throw new Error(`Não consegui ler a campanha de indicação: ${indErr.message}`);
+      if (!ind || ind.user_id !== campaign.user_id) {
+        return recusar('Campanha de indicação não encontrada. Nada foi enviado.');
+      }
+      const agora = Date.now();
+      const noPeriodo = (!ind.inicio || agora >= new Date(ind.inicio).getTime())
+        && (!ind.fim || agora <= new Date(ind.fim).getTime());
+      const liberada = (ind.status === 'ativa' && noPeriodo)
+        || (ind.status === 'teste' && campaign.audience_type === 'custom_phones'
+            && (!ind.fim || agora <= new Date(ind.fim).getTime()));
+      if (!liberada) {
+        // Disparo que já tinha começado (retomada do cron) e a campanha de
+        // indicação saiu do ar no meio: fecha a fila com o motivo. Sem isto o
+        // `continuar-campanhas` chamaria pra sempre e a campanha ficaria
+        // `sending` em silêncio — o modo de falha caro deste sistema.
+        if (campaign.status === 'sending') {
+          const motivo = 'campanha de indicação encerrada ou fora do período antes deste envio';
+          const { error: errFila } = await supabase.from('campaign_sends')
+            .update({ status: 'failed', error_message: motivo, failed_at: new Date().toISOString() })
+            .eq('campaign_id', campaign_id)
+            .eq('status', 'pending');
+          if (errFila) console.error('[send-campaign] não fechei a fila da indicação:', errFila.message);
+          else {
+            await supabase.from('campaigns')
+              .update({ status: 'completed', completed_at: new Date().toISOString() })
+              .eq('id', campaign_id);
+          }
+        }
+        return recusar(ind.status === 'teste'
+          ? 'A campanha de indicação está em teste: só dá pra disparar pra telefones avulsos. Nada foi enviado.'
+          : 'A campanha de indicação precisa estar ativa e dentro do período. Nada foi enviado.');
+      }
+      indicacao = ind;
+    }
+
     // ── Lote e retomada ───────────────────────────────────────────────────
     //
     // 23/11: o "Convite Feirão" parou em 56 de 200 e a função devolveu HTTP
@@ -180,7 +252,7 @@ serve(async (req) => {
 
     const { data: pendentes } = await supabase
       .from('campaign_sends')
-      .select('id, customer_phone, customer_name')
+      .select('id, customer_phone, customer_name, lead_id')
       .eq('campaign_id', campaign_id)
       .eq('status', 'pending')
       .order('created_at', { ascending: true })
@@ -195,11 +267,11 @@ serve(async (req) => {
     const retomando = (pendentes?.length ?? 0) > 0;
 
     let recipients: Recipient[] = [];
-    let sends: { id: string; customer_phone: string; customer_name: string | null }[] = [];
+    let sends: { id: string; customer_phone: string; customer_name: string | null; lead_id?: string | null }[] = [];
 
     if (retomando) {
       sends = pendentes!;
-      recipients = sends.map((s) => ({ phone: s.customer_phone, name: s.customer_name ?? 'cliente' }));
+      recipients = sends.map((s) => ({ phone: s.customer_phone, name: s.customer_name ?? 'cliente', lead_id: s.lead_id ?? null }));
 
       // O público do lembrete usa a data e a hora DAQUELA pessoa, e esses
       // campos não existem em campaign_sends. Sem relê-los, quem caísse no
@@ -275,7 +347,7 @@ serve(async (req) => {
       // ninguém via que nada tinha saído.
       const { data: inseridos, error: errInsert } = await supabase.from('campaign_sends')
         .insert([...sendsRows, ...linhasDescadastro])
-        .select('id, customer_phone, customer_name, status');
+        .select('id, customer_phone, customer_name, lead_id, status');
 
       if (errInsert) {
         console.error('[send-campaign] não gravou os destinatários:', errInsert.message);
@@ -328,7 +400,29 @@ serve(async (req) => {
       }
 
       try {
-        const recipient = recipients.find((r) => r.phone === send.customer_phone);
+        const achado = recipients.find((r) => r.phone === send.customer_phone);
+        const recipient: Recipient = { ...(achado ?? { phone: send.customer_phone, name: send.customer_name }) };
+
+        // Link pessoal: cria ou busca o participante PELO TELEFONE, aqui no
+        // laço. Funciona igual no primeiro lote e na retomada (que remonta os
+        // destinatários só com telefone e nome), e o mesmo telefone recebe
+        // sempre o mesmo código. Se não der pra gerar, o envio FALHA — nunca
+        // sai mensagem com o link vazio.
+        if (indicacao) {
+          const { data: part, error: partErr } = await supabase.rpc('indicacao_participante_garantir', {
+            p_campanha_id: indicacao.id,
+            p_telefone: send.customer_phone,
+            p_nome: send.customer_name ?? recipient.name ?? null,
+            p_lead_id: send.lead_id ?? recipient.lead_id ?? null,
+            p_origem: 'disparo',
+          });
+          const codigo = Array.isArray(part) ? part[0]?.codigo : part?.codigo;
+          if (partErr || !codigo) {
+            throw new Error(`não consegui gerar o link de indicação${partErr ? `: ${partErr.message}` : ''}`);
+          }
+          recipient.link_indicacao = linkIndicacao(indicacao.base_url, codigo);
+        }
+
         const bodyParameters = buildTemplateParameters(campaign.template_variables, recipient);
 
         const result = await sendWhatsAppTemplate({
@@ -929,6 +1023,14 @@ function buildTemplateParameters(templateVars: DB, recipient: DB): { type: 'text
         // errado. É o tipo de erro que o cliente não perdoa.
         .replace(/\{\{data_visita\}\}/g, dataPorExtenso(recipient?.appointment_date))
         .replace(/\{\{hora_visita\}\}/g, horaCurta(recipient?.appointment_time));
+
+      // Link pessoal da campanha de indicação. Sem link, NÃO manda: a mensagem
+      // prometeria um link que não está lá.
+      if (value.includes('{{link_indicacao}}')) {
+        const link = String(recipient?.link_indicacao ?? '').trim();
+        if (!link) throw new Error('link de indicação vazio — envio cancelado');
+        value = value.replace(/\{\{link_indicacao\}\}/g, link);
+      }
     }
     params.push({ type: 'text', text: String(value) });
   }

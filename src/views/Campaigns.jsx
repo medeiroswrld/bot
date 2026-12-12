@@ -82,6 +82,26 @@ const CampaignWizard = ({ onClose }) => {
     const [jaReceberam, setJaReceberam] = useState(new Set());
     // Quem respondeu SAIR. A loja só LÊ (RLS da 129); quem grava é o webhook.
     const [descadastrados, setDescadastrados] = useState(new Set());
+    // Campanha de indicação: o `{{link_indicacao}}` vira o link pessoal de
+    // cada destinatário (o servidor cria o participante pelo telefone).
+    const [indicacoesCamp, setIndicacoesCamp] = useState([]);
+    const [indicacaoId, setIndicacaoId] = useState('');
+
+    useEffect(() => {
+        let cancelado = false;
+        (async () => {
+            const { data, error } = await supabase
+                .from('indicacao_campanhas')
+                .select('id, nome, status, inicio, fim, base_url')
+                .in('status', ['teste', 'ativa'])
+                .order('criado_em', { ascending: false });
+            if (cancelado) return;
+            // Sem a migration 130 a tabela não existe: só não mostra a opção.
+            if (error) { console.warn('[Campaigns] indicacao_campanhas:', error.message); return; }
+            setIndicacoesCamp(data || []);
+        })();
+        return () => { cancelado = true; };
+    }, []);
 
     useEffect(() => {
         let cancelado = false;
@@ -311,10 +331,35 @@ const CampaignWizard = ({ onClose }) => {
 
     const estCost = audienceCount * (COST_PER_CONV[template?.category] ?? 0.15);
 
+    // ── Indicação ─────────────────────────────────────────────────────────
+    // A trava de verdade é o servidor (send-campaign recusa e não manda nada);
+    // aqui é pra o lojista não montar o disparo inteiro e descobrir no fim.
+    const usaLink = Object.values(vars).some((v) => String(v ?? '').includes('{{link_indicacao}}'));
+    const indicacaoEscolhida = indicacoesCamp.find((c) => c.id === indicacaoId) || null;
+    const problemaIndicacao = (() => {
+        if (!usaLink && !indicacaoId) return '';
+        if (!indicacaoEscolhida) return 'Escolha a campanha de indicação do link.';
+        const agora = new Date();
+        if (indicacaoEscolhida.fim && agora > new Date(indicacaoEscolhida.fim)) return 'Esta campanha de indicação já terminou.';
+        if (indicacaoEscolhida.status === 'ativa' && indicacaoEscolhida.inicio && agora < new Date(indicacaoEscolhida.inicio)) {
+            return 'Esta campanha de indicação ainda não começou.';
+        }
+        if (indicacaoEscolhida.status === 'teste' && audienceType !== 'custom_phones') {
+            return 'Campanha em teste: só dá pra disparar para "Números avulsos". Ative a campanha para mandar para a base.';
+        }
+        return '';
+    })();
+    const linkExemplo = indicacaoEscolhida
+        ? `${String(indicacaoEscolhida.base_url || 'https://amply.ia.br').replace(/\/+$/, '')}/i/joao-7k2p`
+        : 'https://amply.ia.br/i/joao-7k2p';
+
     const canNext = () => {
         if (step === 1) return !!templateId && !!name.trim();
-        if (step === 2) return Array.from({ length: varCount(template) }).every((_, i) => (vars[i + 1] ?? '').trim());
-        if (step === 3) return audienceCount > 0;
+        if (step === 2) {
+            return Array.from({ length: varCount(template) }).every((_, i) => (vars[i + 1] ?? '').trim())
+                && (!usaLink || !!indicacaoEscolhida);
+        }
+        if (step === 3) return audienceCount > 0 && !problemaIndicacao;
         return true;
     };
 
@@ -323,8 +368,9 @@ const CampaignWizard = ({ onClose }) => {
         for (let i = 1; i <= varCount(template); i++) {
             txt = txt.replaceAll(`{{${i}}}`, vars[i] || `{{${i}}}`);
         }
-        return txt.replace(/\{\{primeiro_nome\}\}/g, 'João').replace(/\{\{nome_cliente\}\}/g, 'João Silva');
-    }, [template, vars]);
+        return txt.replace(/\{\{primeiro_nome\}\}/g, 'João').replace(/\{\{nome_cliente\}\}/g, 'João Silva')
+            .replace(/\{\{link_indicacao\}\}/g, linkExemplo);
+    }, [template, vars, linkExemplo]);
 
     const handleFire = async () => {
         setSending(true);
@@ -337,9 +383,13 @@ const CampaignWizard = ({ onClose }) => {
                 // `header_image` viaja junto com as variáveis numeradas. O
                 // send-campaign filtra chaves não-numéricas antes de montar os
                 // parâmetros do corpo, então ela não vira variável de corpo.
-                template_variables: headerImage.trim()
-                    ? { ...vars, header_image: headerImage.trim() }
-                    : vars,
+                // `indicacao_campanha_id` idem: chave não numérica, ignorada na
+                // montagem do corpo. Só vai quando o texto usa o link.
+                template_variables: {
+                    ...vars,
+                    ...(headerImage.trim() ? { header_image: headerImage.trim() } : {}),
+                    ...(usaLink && indicacaoId ? { indicacao_campanha_id: indicacaoId } : {}),
+                },
             });
             onClose();
             sendCampaign(camp.id); // dispara em background; status atualiza via realtime
@@ -413,6 +463,10 @@ const CampaignWizard = ({ onClose }) => {
                             <>
                                 <p className="text-muted" style={{ fontSize: '0.82rem' }}>
                                     Use texto fixo, ou os marcadores <code>{'{{primeiro_nome}}'}</code> / <code>{'{{nome_cliente}}'}</code> que são substituídos por destinatário.
+                                    {indicacoesCamp.length > 0 && (
+                                        <> Para a campanha de indicação, use <code>{'{{link_indicacao}}'}</code>: cada
+                                        pessoa recebe um link só dela, e quem ela indicar conta pontos para ela.</>
+                                    )}
                                 </p>
                                 {Array.from({ length: varCount(template) }).map((_, i) => {
                                     const v = template.body_variables[i];
@@ -425,6 +479,29 @@ const CampaignWizard = ({ onClose }) => {
                                     );
                                 })}
                             </>
+                        )}
+                        {(usaLink || indicacaoId) && (
+                            <div className="form-group" style={{ marginTop: 12 }}>
+                                <label>Campanha de indicação do link *</label>
+                                {indicacoesCamp.length === 0 ? (
+                                    <small style={{ color: '#dc2626', fontSize: '0.8rem' }}>
+                                        Nenhuma campanha de indicação em teste ou ativa. Crie uma em Marketing → Indicações.
+                                    </small>
+                                ) : (
+                                    <select value={indicacaoId} onChange={e => setIndicacaoId(e.target.value)}>
+                                        <option value="">Escolha…</option>
+                                        {indicacoesCamp.map(c => (
+                                            <option key={c.id} value={c.id}>
+                                                {c.nome} {c.status === 'teste' ? '(em teste)' : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
+                                <small className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.5, display: 'block' }}>
+                                    O link do exemplo abaixo é ilustrativo. Cada pessoa recebe o próprio, e quem já
+                                    recebeu antes ganha o mesmo link de novo. Em teste, só vale para números avulsos.
+                                </small>
+                            </div>
                         )}
                         <div style={{ marginTop: 12, background: '#e5ddd5', borderRadius: 10, padding: 12 }}>
                             <div style={{ background: '#fff', borderRadius: 8, padding: '8px 10px', maxWidth: 320 }}>
@@ -648,6 +725,12 @@ const CampaignWizard = ({ onClose }) => {
                     </div>
                 )}
 
+                {step >= 3 && problemaIndicacao && (
+                    <p style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#dc2626', fontSize: '0.82rem', marginTop: 10 }}>
+                        <AlertCircle size={15} /> {problemaIndicacao}
+                    </p>
+                )}
+
                 {/* Footer nav */}
                 <div className="modal-footer" style={{ marginTop: 16, justifyContent: 'space-between' }}>
                     <button className="btn-secondary" onClick={() => step === 1 ? onClose() : setStep(step - 1)} disabled={sending}>
@@ -658,7 +741,7 @@ const CampaignWizard = ({ onClose }) => {
                             Próximo <ChevronRight size={15} />
                         </button>
                     ) : (
-                        <button className="btn-primary" onClick={handleFire} disabled={sending || audienceCount === 0} style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#059669' }}>
+                        <button className="btn-primary" onClick={handleFire} disabled={sending || audienceCount === 0 || !!problemaIndicacao} style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#059669' }}>
                             {sending ? <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} /> : <Send size={15} />} Disparar agora
                         </button>
                     )}
