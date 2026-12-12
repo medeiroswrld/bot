@@ -120,6 +120,7 @@ declare
 begin
   s := regexp_replace(s, '^https?://', '');
   s := regexp_replace(s, '^(www\.)?(m\.)?instagram\.com/', '');
+  s := regexp_replace(s, '^_u/', '');   -- exportação nova da Meta: instagram.com/_u/usuario
   s := regexp_replace(s, '[?#].*$', '');
   s := regexp_replace(s, '/.*$', '');
   s := replace(s, '@', '');
@@ -1154,6 +1155,9 @@ begin
   select * into v_c from public.indicacao_campanhas where id = p_campanha_id;
   if not found or v_c.user_id is distinct from auth.uid() then
     raise exception 'Campanha não encontrada.' using errcode = 'P0002';
+  end if;
+  if v_c.status = 'apurada' then
+    raise exception 'Campanha já apurada: o resultado não muda mais.' using errcode = 'P0001';
   end if;
 
   select count(distinct u) into v_total

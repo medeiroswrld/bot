@@ -1,5 +1,5 @@
 // Peças comuns das três páginas públicas da indicação.
-import { Loader2, AlertCircle, ExternalLink, Instagram } from 'lucide-react';
+import { Loader2, AlertCircle, ExternalLink, AtSign } from 'lucide-react';
 import { dataCurta } from './indicacaoApi.js';
 
 /** Moldura: logo e nome da loja no topo, conteúdo, rodapé discreto. */
@@ -119,7 +119,7 @@ export function ConviteInstagram({ instagram }) {
             <p>Quer acompanhar as novidades da loja? Estamos no Instagram.</p>
             <a className="ind-botao ind-botao-claro" href={`https://instagram.com/${usuario}`}
                 target="_blank" rel="noopener noreferrer">
-                <Instagram size={18} aria-hidden="true" /> @{usuario}
+                <AtSign size={18} aria-hidden="true" /> @{usuario}
             </a>
             <p className="ind-mudo ind-pequeno">É opcional e não muda nada na campanha.</p>
         </section>

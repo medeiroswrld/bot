@@ -250,7 +250,7 @@ await caso('caso 10: importar seguidores não muda o ranking', async () => {
   await comoDono(LOJA);
   // campanha já começou → sem lista base
   const r = (await um(`select public.indicacao_importar_seguidores($1, $2, 2) as r`,
-    [camp.id, ['https://www.instagram.com/pedro.s/', '@alguem', 'pedro.s']])).r;
+    [camp.id, ['https://www.instagram.com/_u/pedro.s/', '@alguem', 'pedro.s']])).r;
   assert.equal(r.total, 2);
   assert.equal(r.eh_base, false);
   const pedro = await um(`select situacao_follow from public.indicacoes where telefone_chave = '551533330001'`);
@@ -327,6 +327,7 @@ await caso('fase 5: depois do fim não aceita cadastro nem confirmação; apura�
   await q(`update public.indicacao_campanhas set status = 'apurada' where id = $1`, [camp.id]);
   await assert.rejects(db.query(`update public.indicacao_campanhas set status = 'ativa' where id = $1`, [camp.id]), /apurada não muda/);
   await assert.rejects(db.query(`select public.indicacao_apurar($1)`, [camp.id]), /já está apurada/);
+  await assert.rejects(db.query(`select public.indicacao_importar_seguidores($1, $2)`, [camp.id, ['@x']]), /apurada/);
   const id = (await um(`select id from public.indicacoes where status = 'confirmada' limit 1`)).id;
   await assert.rejects(db.query(`select public.indicacao_revisar($1, 'invalidar', 'tarde demais')`, [id]), /apurada/);
 });
