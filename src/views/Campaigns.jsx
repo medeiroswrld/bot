@@ -2,12 +2,12 @@ import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Megaphone, Plus, X, Trash2, Send, ChevronRight, ChevronLeft,
-    Users, CheckCircle2, AlertCircle, Loader2, FileText
+    Users, CheckCircle2, AlertCircle, Loader2, FileText, UserMinus
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import { classificarIdade, DIAS_CLIENTE_NOVO } from '../lib/leads.js';
-import { normalizarTelefone } from '../lib/phone.js';
+import { normalizarTelefone, formatarTelefone } from '../lib/phone.js';
 
 const CAMP_STATUS = {
     draft:     { label: 'Rascunho',   color: '#64748b', bg: '#f1f5f9' },
@@ -695,6 +695,127 @@ const ConfirmModal = ({ message, onConfirm, onCancel, confirmLabel = 'Excluir', 
     </div>
 );
 
+// ─── Quem pediu pra sair ──────────────────────────────────────────────────────
+// Lista quem respondeu SAIR/PARAR (migration 129). Só leitura, de propósito:
+// a saída é do cliente, e quem desfaz é ele mesmo respondendo VOLTAR. Se a
+// loja pudesse tirar alguém daqui, o descadastro viraria opcional.
+// O banco guarda só a chave do telefone (sem o nono dígito); nome e telefone
+// completo vêm do lead com a mesma chave, quando existe.
+const PainelDescadastrados = () => {
+    const { leads } = useAppContext();
+    const [linhas, setLinhas] = useState(null);   // null = carregando
+    const [erro, setErro] = useState('');
+    const [aberto, setAberto] = useState(false);
+    const [ultimos30, setUltimos30] = useState(0);
+
+    useEffect(() => {
+        let cancelado = false;
+        (async () => {
+            const { data, error } = await supabase
+                .from('contatos_descadastrados')
+                .select('telefone_chave, criado_em')
+                .order('criado_em', { ascending: false });
+            if (cancelado) return;
+            if (error) {
+                console.error('[Campaigns] painel descadastrados:', error.message);
+                setErro('Não consegui carregar a lista agora. Recarregue a página.');
+                setLinhas([]);
+                return;
+            }
+            const agora = Date.now();
+            setLinhas(data || []);
+            setUltimos30((data || []).filter(
+                (l) => agora - new Date(l.criado_em).getTime() < 30 * 864e5,
+            ).length);
+        })();
+        return () => { cancelado = true; };
+    }, []);
+
+    const leadPorChave = useMemo(() => {
+        const m = new Map();
+        for (const l of leads || []) {
+            if (!l.phone) continue;
+            const k = chaveDescadastro(l.phone);
+            if (k && !m.has(k)) m.set(k, l);
+        }
+        return m;
+    }, [leads]);
+
+    // Chave "55DD12345678" vira "(DD) 1234-5678" — sem o nono dígito, que o
+    // banco não guarda. Só usada quando não há lead pra mostrar o número real.
+    const telefoneDaChave = (k) => {
+        const m = /^55(\d{2})(\d{4})(\d{4})$/.exec(k);
+        return m ? `(${m[1]}) ${m[2]}-${m[3]}` : k;
+    };
+    const fmtData = (iso) => new Date(iso).toLocaleDateString('pt-BR', {
+        day: '2-digit', month: '2-digit', year: 'numeric',
+    });
+
+    if (linhas === null) return null;
+    const total = linhas.length;
+
+    return (
+        <div className="card" style={{ marginBottom: '1rem', padding: '14px 16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <UserMinus size={20} style={{ color: '#92400e' }} />
+                <div style={{ flex: 1, minWidth: 220 }}>
+                    <div style={{ fontWeight: 600 }}>
+                        {total === 0
+                            ? 'Ninguém pediu para sair'
+                            : `${total} ${total === 1 ? 'pessoa pediu' : 'pessoas pediram'} para não receber ofertas`}
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                        {total > 0 && <>{ultimos30} nos últimos 30 dias · </>}
+                        Quem responde SAIR ou PARAR fica fora dos disparos, aniversário,
+                        lista de espera e follow-up. Para voltar, a própria pessoa responde VOLTAR.
+                    </div>
+                </div>
+                {total > 0 && (
+                    <button className="btn-secondary" onClick={() => setAberto((v) => !v)}
+                        style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {aberto ? 'Esconder lista' : 'Ver lista'}
+                        <ChevronRight size={16} style={{ transform: aberto ? 'rotate(90deg)' : 'none' }} />
+                    </button>
+                )}
+            </div>
+
+            {erro && (
+                <p style={{ fontSize: '0.82rem', color: '#dc2626', margin: '10px 0 0' }}>{erro}</p>
+            )}
+
+            {aberto && total > 0 && (
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem', marginTop: 12 }}>
+                    <thead>
+                        <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--text-secondary)' }}>
+                            <th style={{ padding: '8px 4px', fontWeight: 600 }}>Nome</th>
+                            <th style={{ padding: '8px 4px', fontWeight: 600 }}>Telefone</th>
+                            <th style={{ padding: '8px 4px', fontWeight: 600 }}>Pediu em</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {linhas.map((l) => {
+                            const lead = leadPorChave.get(l.telefone_chave);
+                            return (
+                                <tr key={l.telefone_chave} style={{ borderBottom: '1px solid var(--border)' }}>
+                                    <td style={{ padding: '8px 4px' }}>
+                                        {lead?.name || <span style={{ color: 'var(--text-secondary)' }}>Sem cadastro</span>}
+                                    </td>
+                                    <td style={{ padding: '8px 4px' }}>
+                                        {lead?.phone
+    ? formatarTelefone(normalizarTelefone(lead.phone).e164 || lead.phone)
+    : telefoneDaChave(l.telefone_chave)}
+                                    </td>
+                                    <td style={{ padding: '8px 4px', color: 'var(--text-secondary)' }}>{fmtData(l.criado_em)}</td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                </table>
+            )}
+        </div>
+    );
+};
+
 // ─── Página ───────────────────────────────────────────────────────────────────
 const Campaigns = () => {
     const navigate = useNavigate();
@@ -742,6 +863,8 @@ const Campaigns = () => {
                     <a href="/plano" style={{ color: '#0369a1', fontWeight: 600 }}>Ver os planos</a>.
                 </p>
             )}
+
+            <PainelDescadastrados />
 
             <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
                 {(campaigns || []).length === 0 ? (
