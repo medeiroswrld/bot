@@ -7,6 +7,7 @@ import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { maskName } from '../_shared/maskPII.ts';
 import { withRequest, type Logger } from '../_shared/logger.ts';
 import { botPodeResponder, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
+import { exigirServidor } from '../_shared/autorizacao.ts';
 import {
   soDigitos, cpfValido, mascararCpf, parseDataNascimento, idadeEm, normalizarEmail, normalizarUf,
   normalizarPrazos, sexoPeloNome, camposFaltando, perguntaDeAutorizacaoFeita, TEXTO_AUTORIZACAO,
@@ -4020,6 +4021,11 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   if (req.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405 });
   }
+
+  // Só os webhooks e o devolver-ao-bot chamam, sempre com a chave de serviço.
+  // Aberta, qualquer um com o id de uma conversa fazia o bot responder nela.
+  const negado = exigirServidor(req, 'process-conversation');
+  if (negado) return negado;
 
   let body: { conversation_id?: string };
   try {

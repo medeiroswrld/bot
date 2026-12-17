@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
 import { resolveWhatsAppToken } from '../_shared/whatsapp.ts';
+import { ehChamadaDoServidor, usuarioDoPedido, recusar } from '../_shared/autorizacao.ts';
 
 // Traduz o código de rejeição da Meta para algo que o lojista entenda.
 // Mantém o código cru quando não conhecemos o valor: perder informação de
@@ -27,8 +28,15 @@ serve(async (req) => {
   const corsHeaders = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
+  // Quem pede: a loja logada no CRM, ou outra função com a chave de serviço.
+  const servidor = ehChamadaDoServidor(req);
+  const usuario  = servidor ? null : await usuarioDoPedido(req);
+  if (!servidor && !usuario) return recusar(401, corsHeaders);
+
   try {
     const { user_id } = await req.json();
+    // Consultar os templates de OUTRA loja: o id veio do corpo, e a função usa service_role.
+    if (!servidor && user_id !== usuario!.id) return recusar(403, corsHeaders);
     if (!user_id) {
       return new Response(JSON.stringify({ error: 'user_id obrigatório' }), {
         status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },

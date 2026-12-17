@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 
 import { buildCors } from '../_shared/cors.ts';
+import { ehChamadaDoServidor, usuarioDoPedido, recusar } from '../_shared/autorizacao.ts';
 
 const lower = (v: unknown) => String(v ?? '').toLowerCase();
 
@@ -10,6 +11,11 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
+
+  // Quem pede: a loja logada no CRM, ou outra função com a chave de serviço.
+  const servidor = ehChamadaDoServidor(req);
+  const usuario  = servidor ? null : await usuarioDoPedido(req);
+  if (!servidor && !usuario) return recusar(401, corsHeaders);
 
   try {
     const { car_id } = await req.json();
@@ -42,6 +48,8 @@ serve(async (req) => {
         status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    // Carro de OUTRA loja: o id veio do corpo, e a função usa service_role.
+    if (!servidor && car.user_id !== usuario!.id) return recusar(403, corsHeaders);
 
     // Nome combinado do carro (a tabela não tem coluna "name")
     const carName = [car.brand, car.model, car.version].filter(Boolean).join(' ');

@@ -39,6 +39,7 @@ import { botPodeResponder, numeroBloqueado, COLUNAS_GUARDA } from '../_shared/bo
 import { buildCors } from '../_shared/cors.ts';
 import { chavesDescadastradas } from '../_shared/descadastro.ts';
 import { chaveTelefone } from '../_shared/telefone.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const PADRAO = 'E aí, o que achou? Se bateu alguma dúvida sobre o carro, é só me chamar por aqui.';
 
@@ -143,6 +144,8 @@ const hhmm = (t: unknown, padrao: number): number => {
 Deno.serve(async (req) => {
   const cors = buildCors(req);
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  const negado = exigirAgendador(req, 'enviar-followup');
+  if (negado) return negado;
 
   const json = (b: unknown, s = 200) =>
     new Response(JSON.stringify(b), { status: s, headers: { ...cors, 'Content-Type': 'application/json' } });

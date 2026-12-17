@@ -8,6 +8,7 @@ import { buildCors } from '../_shared/cors.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
 import { chavesDescadastradas, filtrarDescadastrados, estaDescadastrado } from '../_shared/descadastro.ts';
 import { linkIndicacao } from '../_shared/indicacao.ts';
+import { ehChamadaDoServidor, usuarioDoPedido, recusar } from '../_shared/autorizacao.ts';
 
 // Rate limit: ~1s entre envios pra não estourar o limite da Meta
 const DELAY_BETWEEN_SENDS_MS = 1100;
@@ -78,6 +79,11 @@ serve(async (req) => {
   const corsHeaders = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
+  // Quem pede: a loja logada no CRM, ou o continuar-campanhas com a chave de serviço.
+  const servidor = ehChamadaDoServidor(req);
+  const usuario  = servidor ? null : await usuarioDoPedido(req);
+  if (!servidor && !usuario) return recusar(401, corsHeaders);
+
   try {
     const { campaign_id } = await req.json();
     if (!campaign_id) {
@@ -111,6 +117,8 @@ serve(async (req) => {
         status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    // Campanha de OUTRA loja: o id veio do corpo, e a função usa service_role.
+    if (!servidor && campaign.user_id !== usuario!.id) return recusar(403, corsHeaders);
 
     if (campaign.template?.status !== 'approved') {
       return new Response(JSON.stringify({ error: 'Template não aprovado pela Meta', status: campaign.template?.status }), {

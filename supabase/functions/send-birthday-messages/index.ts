@@ -7,10 +7,13 @@ import { maskPhone } from '../_shared/maskPII.ts';
 import { buildCors } from '../_shared/cors.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
 import { chavesDescadastradas, filtrarDescadastrados } from '../_shared/descadastro.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 serve(async (req) => {
   const corsHeaders = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  const negado = exigirAgendador(req, 'send-birthday-messages');
+  if (negado) return negado;
 
   try {
     const supabase = createClient(

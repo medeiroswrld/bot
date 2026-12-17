@@ -7,6 +7,7 @@ import { maskPhone } from '../_shared/maskPII.ts';
 import { buildCors } from '../_shared/cors.ts';
 import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { chavesDescadastradas, filtrarDescadastrados } from '../_shared/descadastro.ts';
+import { ehChamadaDoServidor, usuarioDoPedido, recusar } from '../_shared/autorizacao.ts';
 
 
 // Troca {{1}}, {{2}}… pelos valores que foram realmente enviados.
@@ -115,6 +116,11 @@ serve(async (req) => {
   const corsHeaders = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
+  // Quem pede: a loja logada no CRM, ou outra função com a chave de serviço.
+  const servidor = ehChamadaDoServidor(req);
+  const usuario  = servidor ? null : await usuarioDoPedido(req);
+  if (!servidor && !usuario) return recusar(401, corsHeaders);
+
   try {
     const { car_id, interest_ids, auto } = await req.json();
     if (!car_id || !Array.isArray(interest_ids) || interest_ids.length === 0) {
@@ -148,6 +154,8 @@ serve(async (req) => {
         status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    // Carro de OUTRA loja: o id veio do corpo, e a função usa service_role.
+    if (!servidor && car.user_id !== usuario!.id) return recusar(403, corsHeaders);
 
     const carName = [car.brand, car.model, car.version].filter(Boolean).join(' ');
 
@@ -198,6 +206,8 @@ serve(async (req) => {
     const { data: interests } = await supabase
       .from('vehicle_interests')
       .select('*')
+      // Só interesses da loja dona do carro: os ids vêm do corpo do pedido.
+      .eq('user_id', car.user_id)
       .in('id', interest_ids);
 
     if (!interests || interests.length === 0) {

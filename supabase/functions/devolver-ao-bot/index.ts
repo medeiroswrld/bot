@@ -8,11 +8,14 @@
 // Roda por cron. Cada loja escolhe se quer e depois de quantos minutos.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { botPodeResponder, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const json = (d: unknown, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
 
-Deno.serve(async () => {
+Deno.serve(async (req) => {
+  const negado = exigirAgendador(req, 'devolver-ao-bot');
+  if (negado) return negado;
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL') ?? '',
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',

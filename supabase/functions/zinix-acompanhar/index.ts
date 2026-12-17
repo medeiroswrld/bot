@@ -15,6 +15,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { chamarZinix, zinixConfigurada } from '../_shared/zinixHttp.ts';
 import { ESTADOS_FINAIS, propostas, melhorPorPrazo } from '../_shared/zinix.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const DESISTIR_APOS_MS = 30 * 60 * 1000;
 const POR_RODADA = 20;
@@ -30,7 +31,9 @@ function avisarLoja(userId: string, titulo: string, corpo: string, tag: string):
   }).catch((e) => console.warn('[zinix-acompanhar] push falhou:', e));
 }
 
-serve(async () => {
+serve(async (req) => {
+  const negado = exigirAgendador(req, 'zinix-acompanhar');
+  if (negado) return negado;
   if (!zinixConfigurada()) return new Response(JSON.stringify({ ok: true, pulado: 'sem chave' }));
 
   const admin = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '', {

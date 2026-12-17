@@ -35,11 +35,14 @@
 // próxima noite.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const DIAS = 20;
 const LOTE = 100;   // teto do `remove` do Storage por chamada
 
-Deno.serve(async () => {
+Deno.serve(async (req) => {
+  const negado = exigirAgendador(req, 'faxina-midia');
+  if (negado) return negado;
   const json = (b: unknown, s = 200) =>
     new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json' } });
 

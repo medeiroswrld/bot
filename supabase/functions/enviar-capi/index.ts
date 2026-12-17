@@ -8,6 +8,7 @@
 // Roda por cron. Fila e não envio na hora: chamada HTTP dentro do trigger
 // travaria a escrita do CRM quando a Meta demorasse.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const json = (d: unknown, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -24,6 +25,8 @@ const LOTE = 200;
 interface Referral { ctwa_clid: string | null; created_at: string }
 
 Deno.serve(async (req) => {
+  const negado = exigirAgendador(req, 'enviar-capi');
+  if (negado) return negado;
   // Código de teste da Meta (aba "Eventos de teste" do dataset).
   //
   // Quando presente, o evento aparece lá em segundos em vez de entrar nos

@@ -9,6 +9,7 @@
 // ontem não muda nada se chegar às 6h ou às 9h, e a Meta ainda ajusta o número
 // do dia corrente ao longo dele.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const GRAPH = 'https://graph.facebook.com/v25.0';
 
@@ -41,6 +42,8 @@ interface LinhaInsight {
 }
 
 Deno.serve(async (req) => {
+  const negado = exigirAgendador(req, 'importar-gasto-anuncios');
+  if (negado) return negado;
   let corpo: Record<string, unknown> = {};
   try { corpo = await req.json(); } catch { /* cron manda vazio */ }
 

@@ -1,5 +1,6 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCors } from '../_shared/cors.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 // Renova os tokens do Instagram antes deles morrerem.
 //
@@ -35,6 +36,8 @@ const GRAPH = 'https://graph.instagram.com';
 Deno.serve(async (req) => {
   const CORS = buildCors(req);
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  const negado = exigirAgendador(req, 'renovar-instagram');
+  if (negado) return negado;
 
   const json = (b: unknown, s = 200) =>
     new Response(JSON.stringify(b), { status: s, headers: { ...CORS, 'Content-Type': 'application/json' } });

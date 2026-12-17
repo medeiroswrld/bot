@@ -3,6 +3,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
 import { resolveWhatsAppToken } from '../_shared/whatsapp.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
+import { ehChamadaDoServidor, usuarioDoPedido, recusar } from '../_shared/autorizacao.ts';
 
 // Rate limit in-memory (por instância) — suficiente para evitar spam à Meta.
 const rateLimits = new Map<string, { count: number; resetAt: number }>();
@@ -117,6 +118,11 @@ serve(async (req) => {
   const corsHeaders = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
+  // Quem pede: a loja logada no CRM, ou outra função com a chave de serviço.
+  const servidor = ehChamadaDoServidor(req);
+  const usuario  = servidor ? null : await usuarioDoPedido(req);
+  if (!servidor && !usuario) return recusar(401, corsHeaders);
+
   try {
     const { template_id } = await req.json();
     if (!template_id) {
@@ -142,6 +148,8 @@ serve(async (req) => {
         status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    // Template de OUTRA loja: o id veio do corpo, e a função usa service_role.
+    if (!servidor && template.user_id !== usuario!.id) return recusar(403, corsHeaders);
 
     // Rate limit por dono do template (5 submissões/minuto) — evita ban da Meta
     if (!checkRateLimit(String(template.user_id))) {

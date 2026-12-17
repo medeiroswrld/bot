@@ -4,6 +4,7 @@ import { sendWhatsAppTemplate } from '../_shared/sendTemplate.ts';
 import { resolveWhatsAppToken } from '../_shared/whatsapp.ts';
 import { maskPhone } from '../_shared/maskPII.ts';
 import { buildCors } from '../_shared/cors.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 /** Data de hoje (ou +N dias) NO FUSO DA LOJA, em AAAA-MM-DD. */
 function dataLocal(tz: string, offsetDays = 0): string {
@@ -38,6 +39,8 @@ function fmtHora(t: string): string {
 serve(async (req) => {
   const cors = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  const negado = exigirAgendador(req, 'send-visit-reminders');
+  if (negado) return negado;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL') ?? '',

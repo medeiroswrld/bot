@@ -3,6 +3,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { sendMessage, resolveWhatsAppToken } from '../_shared/whatsapp.ts';
 import { maskPhone } from '../_shared/maskPII.ts';
 import { buildCors } from '../_shared/cors.ts';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type SupabaseClient = ReturnType<typeof createClient<any>>;
@@ -116,6 +117,8 @@ function addDays(dateStr: string, n: number): string {
 serve(async (req) => {
   const cors = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  const negado = exigirAgendador(req, 'check-pending-schedules');
+  if (negado) return negado;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL') ?? '',

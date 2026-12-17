@@ -14,11 +14,14 @@
 // duas campanhas na mesma chamada reintroduziria exatamente o estouro de
 // recurso que este desenho existe pra evitar.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
+import { exigirAgendador } from '../_shared/autorizacao.ts';
 
 const json = (d: unknown, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
 
-Deno.serve(async () => {
+Deno.serve(async (req) => {
+  const negado = exigirAgendador(req, 'continuar-campanhas');
+  if (negado) return negado;
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
   const serviceKey  = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 

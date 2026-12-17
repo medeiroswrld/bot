@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
 import { resolveWhatsAppToken } from '../_shared/whatsapp.ts';
+import { exigirServidor } from '../_shared/autorizacao.ts';
 
 const WHISPER_TIMEOUT_MS = 30000;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25MB — limite do Whisper
@@ -19,6 +20,9 @@ function extFromMime(mime: string): string {
 serve(async (req) => {
   const cors = buildCors(req);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  // Só o whatsapp-webhook chama, com a chave de serviço.
+  const negado = exigirServidor(req, 'transcribe-audio');
+  if (negado) return negado;
   const json = (b: unknown, status = 200) =>
     new Response(JSON.stringify(b), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
