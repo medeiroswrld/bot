@@ -1,10 +1,10 @@
 // Regras da ficha de financiamento — puras, sem banco e sem Deno, pra poder
 // testar com `node --experimental-strip-types` (ver fichaFinanciamento.test.ts).
 //
-// Tudo aqui existe por um motivo só: cada envio pra Zinix é uma consulta PAGA
-// e vai pra análise de crédito de uma pessoa real. Dado errado tem que ser
-// pego na conversa, enquanto o cliente ainda está ali pra corrigir — não
-// depois do clique.
+// Tudo aqui existe por um motivo só: a ficha vai pra análise de crédito de
+// uma pessoa real nos portais dos bancos. Dado errado tem que ser pego na
+// conversa, enquanto o cliente ainda está ali pra corrigir — não quando o
+// vendedor já está com o portal aberto.
 
 // ── CPF ─────────────────────────────────────────────────────────────────────
 
@@ -88,7 +88,7 @@ export function normalizarUf(v: unknown): string | null {
 
 // ── Prazos ──────────────────────────────────────────────────────────────────
 
-// O limite da Zinix: 1 a 12 prazos diferentes, cada um de 1 a 84 meses.
+// Até 12 prazos diferentes, cada um de 1 a 84 meses (84 é o teto dos bancos para veículo).
 export function normalizarPrazos(v: unknown): number[] {
   const lista = Array.isArray(v) ? v : [v];
   const ok = lista

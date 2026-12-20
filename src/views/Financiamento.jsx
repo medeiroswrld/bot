@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-    Loader2, RefreshCw, Copy, MessageCircle, Eye, EyeOff, ShieldCheck, ShieldX, Send, Trash2, Landmark,
+    Loader2, RefreshCw, Copy, MessageCircle, Eye, EyeOff, ShieldCheck, ShieldX, Send, Trash2,
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
-import { PainelIntegracao, SimularModal, Simulacoes } from './FinanciamentoZinix.jsx';
 import {
     cpfValido, soDigitos, mascararCpf, parseDataNascimento, normalizarEmail, normalizarUf,
     normalizarPrazos, camposFaltando,
@@ -14,11 +13,10 @@ import {
 
 // Ficha de financiamento (migration 127).
 //
-// O assistente monta a ficha no WhatsApp; aqui a loja confere e decide mandar
-// pros bancos. Fase 1: copiar os dados pro portal do banco. Fase 2: o botão
-// "Simular nos bancos" chama a Zinix — cada clique é uma consulta paga, por
-// isso ele é humano e só libera com a ficha completa, autorizada e com sexo e
-// carro definidos.
+// O assistente monta a ficha no WhatsApp; aqui a loja confere, copia os dados
+// e passa nos portais dos bancos ela mesma. A simulação automática nos bancos
+// (Zinix) foi retirada a pedido do dono: o trabalho do sistema é entregar a
+// ficha completa e autorizada, não simular.
 
 const STATUS = {
     coletando:     { label: 'Coletando',     bg: '#fff7ed', color: '#c2410c' },
@@ -66,7 +64,7 @@ const Campo = ({ label, children, aviso }) => (
     </label>
 );
 
-const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando, zinix, onSimulada }) => {
+const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando }) => {
     const { dinheiro } = useDinheiro();
     const [f, setF] = useState(ficha);
     const [verCpf, setVerCpf] = useState(false);
@@ -125,14 +123,6 @@ const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando, zinix, onSi
         try { await navigator.clipboard.writeText(linhas.join('\n')); } catch { /* sem permissão de área de transferência */ }
     };
 
-    const faltaCliente = camposFaltando(ficha);
-    const faltaLoja = [!ficha.sexo && 'sexo', !ficha.car_id && 'carro'].filter(Boolean);
-    const podeSimular = faltaCliente.length === 0 && ficha.autorizado_em && faltaLoja.length === 0;
-    const integracaoPronta = !!(zinix?.chave && zinix?.legal_entity_id);
-    const editado = JSON.stringify({ ...f, prazos_txt: undefined }) !== JSON.stringify({ ...ficha, prazos_txt: undefined });
-    const [modal, setModal] = useState(false);
-    const [versaoSim, setVersaoSim] = useState(0);
-
     const carrosOrdenados = carros.filter((c) => c.status !== 'vendido' || c.id === f.car_id);
 
     return (
@@ -155,7 +145,7 @@ const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando, zinix, onSi
                     <input style={inputStyle} type="date" value={f.data_nascimento || ''} onChange={(e) => set('data_nascimento', e.target.value)} />
                 </Campo>
                 <Campo label={`Sexo${ficha.sexo_origem === 'nome' ? ' (pelo nome — confira)' : ''}`}
-                    aviso={!f.sexo ? 'Nome não deixa claro: marque antes de simular' : null}>
+                    aviso={!f.sexo ? 'Nome não deixa claro: confira com o cliente' : null}>
                     <select style={{ ...inputStyle, borderColor: !f.sexo ? '#f59e0b' : 'var(--border)' }}
                         value={f.sexo || ''} onChange={(e) => set('sexo', e.target.value)}>
                         <option value="">— escolher —</option>
@@ -183,7 +173,7 @@ const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando, zinix, onSi
                         <option value="nao">Não</option>
                     </select>
                 </Campo>
-                <Campo label="Veículo" aviso={!f.car_id ? 'Escolha o carro antes de simular' : null}>
+                <Campo label="Veículo" aviso={!f.car_id ? 'Escolha o carro da ficha' : null}>
                     <select style={inputStyle} value={f.car_id || ''} onChange={(e) => set('car_id', e.target.value)}>
                         <option value="">— escolher —</option>
                         {carrosOrdenados.map((c) => (
@@ -249,21 +239,6 @@ const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando, zinix, onSi
                         <MessageCircle size={15} /> Abrir conversa
                     </Link>
                 )}
-                {/* Só simula o que está SALVO: o que vai pro banco é a ficha do
-                    banco de dados, não o rascunho da tela. */}
-                {(() => {
-                    const bloqueio = !integracaoPronta ? 'A integração com a Zinix ainda não está ativa (veja o quadro no topo)'
-                        : ficha.status === 'descartada' ? 'Ficha descartada'
-                        : !podeSimular ? `Falta: ${[...faltaCliente.map((k) => ROTULO_FALTA[k]), ...(ficha.autorizado_em ? [] : ['autorização']), ...faltaLoja].join(', ')}`
-                        : editado ? 'Salve as alterações antes de simular' : null;
-                    return (
-                        <button className={bloqueio ? 'btn-secondary' : 'btn-primary'} disabled={!!bloqueio} title={bloqueio || 'Envia aos bancos ativos da loja'}
-                            style={bloqueio ? { opacity: 0.55, cursor: 'not-allowed' } : { background: '#059669' }}
-                            onClick={() => setModal(true)}>
-                            <Landmark size={15} /> Simular nos bancos
-                        </button>
-                    );
-                })()}
                 {(ficha.status === 'pronta' || ficha.status === 'coletando') && (
                     <button className="btn-secondary" onClick={() => onStatus(ficha.id, 'enviada')}>
                         <Send size={15} /> Marcar como enviada
@@ -280,14 +255,6 @@ const FichaDetalhe = ({ ficha, carros, onSalvar, onStatus, salvando, zinix, onSi
                 )}
             </div>
 
-            <Simulacoes ficha={ficha} carro={carros.find((c) => c.id === ficha.car_id)} bancos={zinix?.bancos}
-                recarregarFicha={onSimulada} versao={versaoSim} />
-
-            {modal && (
-                <SimularModal ficha={ficha} carro={carros.find((c) => c.id === ficha.car_id)}
-                    onFechar={() => setModal(false)}
-                    onEnviada={() => { setVersaoSim((v) => v + 1); onSimulada?.(); }} />
-            )}
         </div>
     );
 };
@@ -300,7 +267,6 @@ const Financiamento = () => {
     const [filtro, setFiltro] = useState('pronta');
     const [aberta, setAberta] = useState(null);
     const [salvando, setSalvando] = useState(false);
-    const [zinix, setZinix] = useState(null);
     const [mudandoChave, setMudandoChave] = useState(false);
 
     const carros = useMemo(() => [...(inventory || []), ...(soldCars || [])], [inventory, soldCars]);
@@ -376,8 +342,6 @@ const Financiamento = () => {
                 </button>
             </header>
 
-            <PainelIntegracao onEstado={setZinix} />
-
             <div className="card" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: '14px 18px' }}>
                 <div style={{ flex: '1 1 280px', fontSize: '0.85rem', lineHeight: 1.5 }}>
                     <strong>Assistente monta a ficha no WhatsApp</strong>
@@ -448,7 +412,7 @@ const Financiamento = () => {
                         </div>
                         {expandida && (
                             <FichaDetalhe key={`${ficha.id}-${ficha.updated_at}`} ficha={ficha} carros={carros} salvando={salvando}
-                                onSalvar={salvar} onStatus={mudarStatus} zinix={zinix} onSimulada={carregar} />
+                                onSalvar={salvar} onStatus={mudarStatus} />
                         )}
                     </div>
                 );
