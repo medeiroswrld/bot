@@ -44,6 +44,7 @@ const NotaFiscal      = lazy(() => import('./views/NotaFiscal.jsx'));
 const DoisFatores     = lazy(() => import('./views/DoisFatores.jsx'));
 const ResultadosAssistente = lazy(() => import('./views/ResultadosAssistente.jsx'));
 const VendasDoAssistente   = lazy(() => import('./views/VendasDoAssistente.jsx'));
+const TempoResposta        = lazy(() => import('./views/TempoResposta.jsx'));
 // Rota de RETORNO do Instagram: o navegador sai do CRM, autoriza no
 // instagram.com e volta aqui com o `code`. Precisa ser rota de verdade porque a
 // URI é registrada no painel da Meta e conferida por ela a cada conexão.
@@ -74,7 +75,13 @@ const NAV_ITEMS = [
   },
   { name: 'Financeiro', icon: <Wallet size={18} />,         path: '/financeiro' },
   { name: 'Agenda',    icon: <Calendar size={18} />,        path: '/agenda' },
-  { name: 'Conversas', icon: <MessageCircle size={18} />,   path: '/conversas' },
+  {
+    name: 'Conversas', icon: <MessageCircle size={18} />,   path: '/conversas',
+    tabs: [
+      { name: 'Conversas',         path: '/conversas' },
+      { name: 'Tempo de resposta', path: '/conversas/tempo-de-resposta' },
+    ],
+  },
   {
     name: 'Marketing', icon: <Megaphone size={18} />,       path: '/campanhas',
     tabs: [
@@ -640,6 +647,7 @@ const AuthenticatedApp = () => {
               <Route path="/leads"         element={<Leads />} />
               <Route path="/agenda"        element={<Agenda />} />
               <Route path="/conversas"     element={<Conversations />} />
+              <Route path="/conversas/tempo-de-resposta" element={<TempoResposta />} />
               <Route path="/lista-de-espera" element={<WaitingList />} />
               <Route path="/financiamento"   element={<Financiamento />} />
               <Route path="/templates"     element={<Templates />} />

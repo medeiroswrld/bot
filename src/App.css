@@ -291,6 +291,12 @@
   scrollbar-width: none;
 }
 .page-tabs::-webkit-scrollbar { display: none; }
+/* A tela de conversas tem altura fixa (inline, calc(100vh - 80px)) para a
+   lista e o chat rolarem por dentro. Com a barra de abas em cima, ela passaria
+   do fim da tela e a página inteira ganharia rolagem. 49px é a barra:
+   18 de margem + 39 da aba + 1 de borda - 10 da margem negativa.
+   !important porque a altura é estilo inline no componente. */
+.page-tabs ~ .page-transition .conv-layout { height: calc(100vh - 80px - 49px) !important; }
 .page-tab {
   padding: 9px 16px;
   font-size: 0.875rem;

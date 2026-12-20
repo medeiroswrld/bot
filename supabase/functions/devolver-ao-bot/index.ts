@@ -80,7 +80,12 @@ Deno.serve(async (req) => {
 
       const { error: erroUp } = await supabase
         .from('conversations')
-        .update({ status: 'bot' })
+        // `status_origem` diz ao histórico (migration 133) que foi o cron, e
+        // não alguém no CRM. O tempo de resposta da equipe depende disso:
+        // devolução automática com cliente esperando é "ninguém respondeu";
+        // devolução à mão é decisão de gente e fica fora da conta.
+        // A coluna nasce na 133: rodar a migration ANTES de publicar isto.
+        .update({ status: 'bot', status_origem: 'devolucao_automatica' })
         .eq('id', conv.id)
         .eq('status', 'human');   // condição de corrida: se o atendente voltou
                                   // agora, a conversa já não está em 'human' e
