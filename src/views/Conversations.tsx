@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   Bot, UserCheck, MessageCircle, Send, RefreshCw,
   PhoneCall, Search, Loader2, AlertCircle, Bell, BellOff, Trash2, Mic, ChevronLeft, CarFront,
@@ -7,6 +7,9 @@ import {
 import { supabaseTyped } from '../lib/supabase-typed';
 import { estoqueEmTexto } from '../lib/estoqueTexto.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
+import {
+  POR_PAGINA, juntarMensagens, reaproveitarLinhas, precisaIrProFim, cacheAtrasado,
+} from '../lib/conversaMensagens.js';
 // useAppContext is from a .jsx file — cast to known shape below
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 import { useAppContext } from '../context/AppContext.jsx';
@@ -16,7 +19,7 @@ import { useAppContext } from '../context/AppContext.jsx';
 const VAPID_PUBLIC = 'BMaOd4xS2zTUsc1KM3M_ErMUITFqN8UZtFxPVBSfn9xbHYoLeRN0voZeoTfRwl63kkntbI9pU2vV5Z_tIQmnFec';
 
 // applicationServerKey exige bytes, nao a string base64url.
-const base64UrlParaBytes = (b64: string): Uint8Array => {
+const base64UrlParaBytes = (b64: string): Uint8Array<ArrayBuffer> => {
   const pad = '='.repeat((4 - (b64.length % 4)) % 4);
   const bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
@@ -35,7 +38,17 @@ import type { Tables } from '../lib/database.types';
 const db = supabaseTyped as any;
 
 type Conversation = Tables<'conversations'>;
-type Message      = Tables<'messages'>;
+// `wa_error` e `envio_ativo` existem no banco (migrations de status e de envio
+// ativo) mas não em database.types.ts, que não foi regerado.
+type Message      = Tables<'messages'> & { wa_error?: string | null; envio_ativo?: string | null };
+
+// Lista vazia ÚNICA. `setMessages([])` com um array novo a cada vez faz o
+// React re-renderizar mesmo sem nada mudar; com a mesma referência, ele pula.
+const SEM_MENSAGENS: Message[] = [];
+
+// Colunas que a bolha usa. Nomeadas em vez de `*` pra não trazer o que a tela
+// não mostra.
+const COLUNAS_MSG = 'id, conversation_id, role, content, wa_message_id, created_at, transcribed_from_audio, wa_status, wa_error, campaign_id, envio_ativo';
 
 type FilterValue = '' | 'bot' | 'pending' | 'human' | 'closed';
 
@@ -124,13 +137,19 @@ const StatusBadge = React.memo(function StatusBadge({ status }: { status: Conver
 // ─── ConvItem ─────────────────────────────────────────────────────────────────
 
 const ConvItem = React.memo(function ConvItem({
-  conv, lastMsg, active, isAlert, onClick, rotuloNumero, anuncio, trecho,
+  conv, lastMsg, active, isAlert, onSelect, onPrefetch, rotuloNumero, anuncio, trecho,
 }: {
   conv: Conversation;
   lastMsg: Message | null;
   active: boolean;
   isAlert: boolean;
-  onClick: () => void;
+  // Recebem o id em vez de virem prontas pra cada linha: uma função criada no
+  // `map` é nova a cada render e derrubaria o `React.memo` — todo clique
+  // re-renderizava as ~1.400 linhas da lista.
+  onSelect: (id: string) => void;
+  // Busca as mensagens quando o mouse PASSA por cima, antes do clique. Entre
+  // passar o mouse e clicar vão uns 200-400ms: é o tempo da consulta.
+  onPrefetch: (id: string) => void;
   // Qual número NOSSO recebeu esta conversa. Só chega preenchido quando a loja
   // tem mais de um — com um só, seria a mesma etiqueta em toda linha.
   rotuloNumero?: string;
@@ -146,7 +165,9 @@ const ConvItem = React.memo(function ConvItem({
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => onSelect(conv.id)}
+      onPointerEnter={() => onPrefetch(conv.id)}
+      onFocus={() => onPrefetch(conv.id)}
       style={{
         width: '100%', textAlign: 'left',
         padding: '12px 16px',
@@ -496,9 +517,14 @@ const Bubble = React.memo(function Bubble({ msg, campanha }: { msg: Message; cam
               />
             ) : (
               <a href={midia.url} target="_blank" rel="noreferrer">
+                {/* lazy: numa conversa de 100 mensagens com 30 fotos, só baixa
+                    as que aparecem. A que carrega depois e cresce não tira o
+                    painel do fim — quem segura é o ResizeObserver do painel. */}
                 <img
                   src={midia.url}
                   alt="anexo da conversa"
+                  loading="lazy"
+                  decoding="async"
                   style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 8, display: 'block' }}
                 />
               </a>
@@ -705,7 +731,20 @@ export default function Conversations() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
 
-  const messagesEndRef   = useRef<HTMLDivElement>(null);
+  // Painel das mensagens (o que rola) e o conteúdo dentro dele (o que cresce).
+  const listaMsgRef      = useRef<HTMLDivElement>(null);
+  const conteudoMsgRef   = useRef<HTMLDivElement>(null);
+  // A pessoa está no fim da conversa? Só então mensagem nova (ou foto que
+  // terminou de carregar) puxa o painel pra baixo.
+  const grudadoRef       = useRef(true);
+  // O que estava na tela no quadro anterior — pra saber se trocou de conversa
+  // ou se chegou mensagem nova no fim.
+  const rolagemRef       = useRef<{ conv: string | null; ultimaId: string | null; total: number }>(
+    { conv: null, ultimaId: null, total: 0 },
+  );
+  // "Carregar anteriores" põe mensagens EM CIMA. Guarda a altura de antes pra
+  // manter parado o que a pessoa estava lendo.
+  const ajusteTopoRef    = useRef<{ conv: string; altura: number; topo: number } | null>(null);
   const emojiRef         = useRef<HTMLDivElement>(null);
   const conversationsRef = useRef<Conversation[]>([]);
   const selectedIdRef    = useRef<string | null>(null);
@@ -713,11 +752,23 @@ export default function Conversations() {
   // pinta nada sozinho, só evita a ida ao servidor — guardar em estado faria
   // a tela re-renderizar a cada conversa visitada, sem nenhum ganho.
   const msgCache         = useRef<Map<string, Message[]>>(new Map());
+  // Consultas de mensagens em andamento, por conversa. Passar o mouse, clicar
+  // e o polling pedem a mesma coisa quase juntos — vira uma ida só.
+  const msgEmVoo         = useRef<Map<string, Promise<Message[]>>>(new Map());
+  // Conversa (por id) → `last_message_at` da última prévia pedida. Prévia só
+  // é buscada de novo quando esse campo muda.
+  const previaPedidaRef  = useRef<Map<string, string | null>>(new Map());
+  // A função `ultimas_mensagens` (migration 135) ainda não existe no banco?
+  const semRpcPreviaRef  = useRef(false);
+  // Realtime de pé? Com ele no ar, o polling vira só rede de segurança.
+  const rtListaOkRef     = useRef(false);
+  const rtMsgsOkRef      = useRef(false);
   // AudioContext criado na primeira interação do usuário para respeitar política de autoplay
   const audioCtxRef      = useRef<AudioContext | null>(null);
   const supabaseUrl      = import.meta.env.VITE_SUPABASE_URL as string;
 
   const selectedConv = conversations.find((c) => c.id === selectedId) ?? null;
+  const painelAberto = selectedConv !== null;
   const pendingCount = useMemo(
     () => conversations.filter((c) => c.status === 'pending').length,
     [conversations],
@@ -945,7 +996,8 @@ export default function Conversations() {
     await supabaseTyped.from('messages').delete().eq('conversation_id', id);
     await supabaseTyped.from('conversations').delete().eq('id', id);
     setConversations((prev) => prev.filter((c) => c.id !== id));
-    if (selectedId === id) { setSelectedId(null); setMessages([]); }
+    msgCache.current.delete(id);
+    if (selectedId === id) { setSelectedId(null); setMessages(SEM_MENSAGENS); }
   };
 
   // ── Enviar veículo do estoque ─────────────────────────────────────────────
@@ -1062,7 +1114,7 @@ export default function Conversations() {
 
       // onConflict no endpoint: reinstalar ou reativar no mesmo aparelho
       // atualiza a linha em vez de criar outra e notificar em duplicidade.
-      const { error } = await supabaseTyped.from('push_subscriptions').upsert({
+      const { error } = await db.from('push_subscriptions').upsert({
         user_id: user.id,
         endpoint: json.endpoint,
         p256dh: json.keys.p256dh,
@@ -1131,7 +1183,7 @@ export default function Conversations() {
       // diz QUAIS tres — e no iPhone o push so existe dentro do app instalado
       // na tela de inicio. Tres assinaturas de desktop com o iPhone de fora dao
       // exatamente esse numero e nenhuma notificacao no bolso do lojista.
-      const { data: aparelhos } = await supabaseTyped
+      const { data: aparelhos } = await db
         .from('push_subscriptions')
         .select('user_agent, endpoint')
         .eq('user_id', user.id);
@@ -1197,7 +1249,7 @@ export default function Conversations() {
       // Historico das tentativas REAIS, gravadas pelo servidor (066). E o que
       // separa "o webhook nao chamou" de "chamou e nao havia aparelho": a
       // primeira nao deixa linha nenhuma aqui, a segunda deixa com enviados=0.
-      const { data: tentativas } = await supabaseTyped
+      const { data: tentativas } = await db
         .from('push_log')
         .select('origem, enviados, total, detalhe, created_at')
         .eq('user_id', user.id)
@@ -1254,7 +1306,10 @@ export default function Conversations() {
         .abortSignal(watchdog.signal);
       if (signal?.aborted) return;
       if (error) throw error;
-      setConversations(data ?? []);
+      // Reaproveita cada conversa que não mudou. Com a lista nova inteira a
+      // cada consulta, as ~1.400 linhas re-renderizavam toda vez — e o clique
+      // que caía nesse meio tempo é o que parecia "engasgar".
+      setConversations((prev) => reaproveitarLinhas(prev, data ?? []));
     } catch (e) {
       if (signal?.aborted) return; // caller cancelou (unmount / troca de user)
       if ((e as { name?: string })?.name === 'AbortError') { // watchdog estourou
@@ -1269,85 +1324,201 @@ export default function Conversations() {
     }
   }, [user?.id]);
 
-  const fetchLastMessages = useCallback(async (convIds: string[]) => {
-    if (!convIds.length) return;
-    // Limit agressivo: apenas as colunas necessárias e no máximo 3× o nº de conversas
-    const { data } = await supabaseTyped
-      .from('messages')
-      .select('id, conversation_id, role, content, wa_message_id, transcribed_from_audio, campaign_id, wa_status, wa_error, created_at')
-      .in('conversation_id', convIds)
-      .order('created_at', { ascending: false })
-      .limit(Math.max(convIds.length * 3, 60));
-    if (!data) return;
-    const map: Record<string, Message> = {};
-    for (const msg of data) {
-      if (!map[msg.conversation_id]) map[msg.conversation_id] = msg;
+  /**
+   * Prévia (última mensagem) das conversas da lista — só das que mudaram.
+   *
+   * Antes: a cada 8s, UMA consulta com os ids de TODAS as conversas na URL
+   * (~1.400 ids, ~54 KB) e teto de 3× o número de conversas. As mensagens
+   * mais recentes da loja enchiam esse teto sozinhas: em dez/2026, só 191 das
+   * 1.462 conversas da maior loja ganhavam prévia — as outras ficavam com a
+   * linha vazia.
+   *
+   * Agora: só pede a conversa cujo `last_message_at` mudou desde a última
+   * prévia (toda gravação de mensagem atualiza esse campo), pela função
+   * `ultimas_mensagens` (migration 135), que devolve UMA mensagem por
+   * conversa. Enquanto a migration não roda, cai na consulta antiga, em lotes.
+   */
+  const fetchLastMessages = useCallback(async (convs: Conversation[]) => {
+    const pedidas = previaPedidaRef.current;
+    const alvo = convs.filter((c) => pedidas.get(c.id) !== (c.last_message_at ?? null));
+    if (!alvo.length) return;
+    // Marca ANTES de buscar: a lista muda várias vezes por segundo quando
+    // chega mensagem, e cada mudança pediria a mesma prévia de novo.
+    for (const c of alvo) pedidas.set(c.id, c.last_message_at ?? null);
+    const ids = alvo.map((c) => c.id);
+    const esquecer = (lista: string[]) => { for (const id of lista) pedidas.delete(id); };
+
+    let linhas: Message[] | null = null;
+    if (!semRpcPreviaRef.current) {
+      const { data, error } = await db.rpc('ultimas_mensagens', { p_ids: ids });
+      if (!error) {
+        linhas = (data ?? []) as Message[];
+      } else if (error.code === 'PGRST202' || error.code === '42883') {
+        semRpcPreviaRef.current = true; // migration 135 ainda não rodou
+      } else {
+        console.error('[Conversations] prévias:', error.message);
+        esquecer(ids); // tenta de novo no próximo ciclo
+        return;
+      }
     }
-    setLastMessages(map);
+    if (linhas === null) {
+      linhas = [];
+      for (let i = 0; i < ids.length; i += 150) {
+        const lote = ids.slice(i, i + 150);
+        const { data, error } = await supabaseTyped
+          .from('messages')
+          .select('id, conversation_id, role, content, created_at')
+          .in('conversation_id', lote)
+          .order('created_at', { ascending: false })
+          .limit(Math.max(lote.length * 3, 60));
+        if (error) { esquecer(lote); continue; }
+        linhas.push(...((data ?? []) as unknown as Message[]));
+      }
+    }
+
+    // A primeira de cada conversa é a mais nova (a consulta vem em ordem desc;
+    // a função já devolve uma só).
+    const porConversa = new Map<string, Message>();
+    for (const m of linhas) if (!porConversa.has(m.conversation_id)) porConversa.set(m.conversation_id, m);
+
+    // A conversa pode ter sido carimbada ANTES de a mensagem ser gravada (alguns
+    // caminhos do webhook fazem nessa ordem). Prévia mais velha que o carimbo,
+    // de conversa que mexeu há pouco, é pedida de novo no próximo ciclo.
+    const agora = Date.now();
+    esquecer(alvo
+      .filter((c) => {
+        if (!c.last_message_at) return false;
+        const carimbo = Date.parse(c.last_message_at);
+        if (agora - carimbo > 120_000) return false;
+        const previa = porConversa.get(c.id);
+        return !previa || carimbo - Date.parse(previa.created_at) > 2000;
+      })
+      .map((c) => c.id));
+
+    if (!porConversa.size) return;
+    setLastMessages((prev) => {
+      let mudou = false;
+      const prox = { ...prev };
+      for (const [cid, m] of porConversa) {
+        const atual = prox[cid];
+        if (atual && atual.id === m.id && atual.content === m.content) continue;
+        // Não volta pra trás: o realtime pode ter trazido uma mais nova
+        // enquanto esta consulta andava.
+        if (atual && Date.parse(atual.created_at) > Date.parse(m.created_at)) continue;
+        prox[cid] = m;
+        mudou = true;
+      }
+      return mudou ? prox : prev;
+    });
   }, []);
 
   /**
-   * Últimas mensagens da conversa.
+   * Guarda no cache, com teto de 40 conversas.
    *
-   * `limit` + ordem DESC e depois invertida: antes vinha a conversa INTEIRA,
-   * sem teto. A média é de 19 mensagens, mas existem 120 conversas com mais de
-   * 50 e uma com 308 — e é justamente a conversa grande, a do cliente mais
-   * trabalhado, que demorava mais pra abrir.
-   *
-   * 100 cobre o 95º percentil (71) com folga. Quem precisar do começo de uma
-   * conversa de 308 ainda tem a busca por texto.
-   *
-   * NÃO liga o spinner: quem decide isso é o efeito de seleção, que sabe se já
-   * existe algo em cache pra mostrar enquanto esta consulta anda.
+   * Apaga e põe de novo pra que a ordem do `Map` seja "usada por último": a
+   * primeira chave é a que ninguém abre há mais tempo, e é ela que sai.
    */
-  const fetchMessages = useCallback(async (convId: string, signal?: AbortSignal) => {
-    try {
-      let query = supabaseTyped
-        .from('messages')
-        .select('id, conversation_id, role, content, wa_message_id, created_at, transcribed_from_audio, wa_status, wa_error, campaign_id, envio_ativo')
-        .eq('conversation_id', convId)
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (signal) query = query.abortSignal(signal);
-      const { data } = await query;
-      if (signal?.aborted) return;
-      // Pelo `unknown`: `database.types.ts` está desatualizado e não conhece
-      // `wa_error`, então nomear as colunas (em vez de `*`) faz o tipo gerado
-      // reclamar. Mesma dívida dos outros casts deste arquivo.
-      const lista = ((data ?? []) as unknown as Message[]).slice().reverse();
-      msgCache.current.set(convId, lista);
-      // Só pinta se a conversa ainda é a aberta: numa troca rápida, a resposta
-      // da anterior chegaria depois e jogaria as mensagens erradas na tela.
-      if (selectedIdRef.current === convId) setMessages(lista);
-    } catch (e) {
-      if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') return;
-      console.error('[Conversations] fetchMessages:', e);
-    } finally {
-      if (!signal?.aborted) setMsgLoading(false);
+  const guardarNoCache = useCallback((convId: string, lista: Message[]) => {
+    const cache = msgCache.current;
+    cache.delete(convId);
+    cache.set(convId, lista);
+    while (cache.size > 40) {
+      const maisAntiga = cache.keys().next().value;
+      if (!maisAntiga || maisAntiga === selectedIdRef.current) break;
+      cache.delete(maisAntiga);
     }
   }, []);
 
-  // Refresh silencioso (sem spinner) — usado pelo polling de fallback
-  const refreshMessages = useCallback(async (convId: string) => {
-    const { data } = await supabaseTyped
-      .from('messages')
-      .select('*')
-      .eq('conversation_id', convId)
-      .order('created_at', { ascending: true });
-    if (!data) return;
-    setMessages((prev) => {
-      // Preserva mensagens otimistas ainda não refletidas no servidor
-      const optimistic = prev.filter(
-        (m) => m.id.startsWith('opt-') && !data.some((d) => d.role === m.role && d.content === m.content),
-      );
-      const merged = [...data, ...optimistic];
-      // Evita re-render se nada mudou (mesma quantidade e mesma última msg)
-      if (merged.length === prev.length && merged[merged.length - 1]?.id === prev[prev.length - 1]?.id) {
-        return prev;
-      }
-      return merged;
-    });
+  /**
+   * As últimas POR_PAGINA mensagens da conversa, em ordem.
+   *
+   * Uma ida só por conversa de cada vez: passar o mouse, clicar e o polling
+   * pedem a mesma coisa quase juntos, e todos recebem a mesma resposta.
+   */
+  const buscarMensagens = useCallback((convId: string): Promise<Message[]> => {
+    const emVoo = msgEmVoo.current.get(convId);
+    if (emVoo) return emVoo;
+    const busca = (async () => {
+      const { data, error } = await supabaseTyped
+        .from('messages')
+        .select(COLUNAS_MSG)
+        .eq('conversation_id', convId)
+        .order('created_at', { ascending: false })
+        .limit(POR_PAGINA);
+      if (error) throw error;
+      // Pelo `unknown`: `database.types.ts` está desatualizado e não conhece
+      // `wa_error`, então nomear as colunas faz o tipo gerado reclamar.
+      return ((data ?? []) as unknown as Message[]).slice().reverse();
+    })().finally(() => { msgEmVoo.current.delete(convId); });
+    msgEmVoo.current.set(convId, busca);
+    return busca;
   }, []);
+
+  /**
+   * Põe a página buscada no lugar certo: na tela, se a conversa é a aberta;
+   * senão, só no cache, pro clique encontrar pronta.
+   *
+   * Junta em vez de trocar (ver `juntarMensagens`): mensagem que chegou pelo
+   * realtime depois da consulta não some, e bolha que não mudou continua sendo
+   * o MESMO objeto — sem re-render, sem piscar.
+   */
+  const aplicarPagina = useCallback((convId: string, pagina: Message[]) => {
+    const cheia = pagina.length >= POR_PAGINA;
+    if (selectedIdRef.current === convId) {
+      setMessages((prev) => juntarMensagens(prev, pagina, cheia));
+    } else {
+      const velha = msgCache.current.get(convId);
+      guardarNoCache(convId, velha ? juntarMensagens(velha, pagina, cheia) : pagina);
+    }
+  }, [guardarNoCache]);
+
+  /**
+   * Atualiza as mensagens de uma conversa: na abertura, no polling, ao voltar
+   * pra aba e quando o realtime cai.
+   *
+   * Antes existiam duas: esta (com teto de 100) e um "refresh" que trazia a
+   * conversa INTEIRA a cada 4s. O refresh também rodava quando o canal da
+   * conversa ANTERIOR fechava — e pintava as mensagens dela na conversa
+   * recém-aberta, até o próximo ciclo corrigir. Era parte do "sobe e desce".
+   *
+   * NÃO liga o spinner: quem decide isso é quem abre a conversa, que sabe se
+   * há algo em cache pra mostrar enquanto esta consulta anda.
+   */
+  const fetchMessages = useCallback(async (convId: string) => {
+    try {
+      aplicarPagina(convId, await buscarMensagens(convId));
+    } catch (e) {
+      console.error('[Conversations] fetchMessages:', e);
+    } finally {
+      if (selectedIdRef.current === convId) setMsgLoading(false);
+    }
+  }, [buscarMensagens, aplicarPagina]);
+
+  /**
+   * Adianta as mensagens de uma conversa que ainda não foi aberta (ou cujo
+   * cache ficou pra trás). Erro aqui não importa: o clique busca de novo.
+   */
+  const adiantar = useCallback(async (convId: string) => {
+    if (convId === selectedIdRef.current) return;
+    const conv = conversationsRef.current.find((c) => c.id === convId);
+    if (!cacheAtrasado(msgCache.current.get(convId), conv?.last_message_at ?? null)) return;
+    try {
+      aplicarPagina(convId, await buscarMensagens(convId));
+    } catch {
+      /* só adiantamento */
+    }
+  }, [buscarMensagens, aplicarPagina]);
+
+  // Passar o mouse adianta a conversa — depois de 80ms parado em cima. Sem a
+  // espera, descer o mouse pela lista dispararia uma consulta por linha.
+  const prefetchTimer = useRef<number | null>(null);
+  const prefetchMensagens = useCallback((convId: string) => {
+    if (prefetchTimer.current) window.clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = window.setTimeout(() => {
+      prefetchTimer.current = null;
+      void adiantar(convId);
+    }, 80);
+  }, [adiantar]);
 
   // ── effects ───────────────────────────────────────────────────────────────
 
@@ -1357,39 +1528,51 @@ export default function Conversations() {
     return () => controller.abort();
   }, [fetchConversations]);
 
+  // Toda mudança na lista (realtime, polling) confere quais prévias ficaram
+  // velhas. Sem nada novo, não consulta nada.
   useEffect(() => {
-    if (conversations.length) fetchLastMessages(conversations.map((c) => c.id));
-  }, [conversations.length, fetchLastMessages]);
+    if (conversations.length) fetchLastMessages(conversations);
+  }, [conversations, fetchLastMessages]);
 
   /**
-   * Abrir uma conversa mostra o que já se tem, NA HORA.
+   * Deixa prontas as conversas do topo da lista, uma de cada vez, quando o
+   * navegador está ocioso. São as que mais se abre — o primeiro clique nelas
+   * já cai no cache.
+   */
+  const temConversas = conversations.length > 0;
+  useEffect(() => {
+    if (!temConversas) return;
+    let cancelado = false;
+    const alvos = conversationsRef.current
+      .filter((c) => c.status !== 'closed')
+      .slice(0, 8)
+      .map((c) => c.id);
+    const quandoOcioso = (fn: () => void) => {
+      if ('requestIdleCallback' in window) window.requestIdleCallback(fn, { timeout: 3000 });
+      else setTimeout(fn, 400);
+    };
+    const proxima = (i: number) => {
+      if (cancelado || i >= alvos.length) return;
+      void adiantar(alvos[i]).finally(() => quandoOcioso(() => proxima(i + 1)));
+    };
+    quandoOcioso(() => proxima(0));
+    return () => { cancelado = true; };
+  }, [temConversas, adiantar]);
+
+  /**
+   * Abrir uma conversa por um caminho que não é o clique na lista: `?c=` na
+   * URL, ou fechar/excluir (vai pra nenhuma).
    *
-   * Antes, todo clique fazia: apaga a tela -> liga o spinner -> espera a ida
-   * ao servidor -> pinta. Mesmo rápida, a ida custa uns 150-300ms, e nesse
-   * tempo o painel ficava em branco. É isso que parecia travada — não era
-   * volume de dado (a média é 19 mensagens e o índice por conversa existe).
-   *
-   * Agora: se a conversa já foi aberta nesta sessão, as mensagens aparecem no
-   * mesmo quadro, sem spinner, e a consulta roda ATRÁS só pra atualizar. O
-   * spinner só sobra pra primeira abertura, que é a única vez em que
-   * realmente não há o que mostrar.
+   * O clique troca tudo sozinho, no mesmo quadro (ver `selectConversation`);
+   * aqui, para ele, as chamadas abaixo não mudam nada e o React nem pinta.
    */
   useEffect(() => {
     selectedIdRef.current = selectedId;
-    if (!selectedId) { setMessages([]); setMsgLoading(false); return; }
-
+    if (!selectedId) { setMessages(SEM_MENSAGENS); setMsgLoading(false); return; }
     const emCache = msgCache.current.get(selectedId);
-    if (emCache) {
-      setMessages(emCache);
-      setMsgLoading(false);
-    } else {
-      setMessages([]);
-      setMsgLoading(true);
-    }
-
-    const controller = new AbortController();
-    fetchMessages(selectedId, controller.signal);
-    return () => controller.abort();
+    setMessages(emCache ?? SEM_MENSAGENS);
+    setMsgLoading(!emCache);
+    fetchMessages(selectedId);
   }, [selectedId, fetchMessages]);
 
   /**
@@ -1401,68 +1584,204 @@ export default function Conversations() {
    */
   useEffect(() => {
     if (!selectedId || !messages.length) return;
-    msgCache.current.set(selectedId, messages);
-    // Teto de memória: 40 conversas. `Map` mantém a ordem de inserção, então
-    // a primeira chave é a mais antiga. Sem teto, um dia de uso pesado
-    // guardaria as 1211 conversas da loja na memória do navegador.
-    if (msgCache.current.size > 40) {
-      const maisAntiga = msgCache.current.keys().next().value;
-      if (maisAntiga && maisAntiga !== selectedId) msgCache.current.delete(maisAntiga);
-    }
-  }, [selectedId, messages]);
+    guardarNoCache(selectedId, messages);
+  }, [selectedId, messages, guardarNoCache]);
 
+  /**
+   * Está no fim? Só ROLAR PRA CIMA solta do fim.
+   *
+   * Medir só a distância erraria: quando uma foto carrega, a altura cresce sem
+   * a pessoa mexer em nada, e por um instante "parece" que ela subiu — aí o
+   * painel deixaria de acompanhar justamente quando mais precisa.
+   */
+  const ultimoTopoRef = useRef(0);
+  const aoRolarMensagens = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const distancia = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (el.scrollTop < ultimoTopoRef.current - 1) grudadoRef.current = distancia < 80;
+    else if (distancia < 80) grudadoRef.current = true;
+    ultimoTopoRef.current = el.scrollTop;
+  }, []);
+
+  /**
+   * Onde o painel de mensagens fica, ANTES de o navegador pintar.
+   *
+   * Antes era `scrollIntoView({ behavior: 'smooth' })` a cada mudança no
+   * NÚMERO de mensagens. Trocar de conversa pintava a nova do topo (ou na
+   * altura em que a anterior estava) e só então rolava, animado, até o fim:
+   * a tela "subia e descia". E com o mesmo número de mensagens nas duas, nem
+   * rolava — a conversa abria no meio.
+   *
+   * `useLayoutEffect` roda depois de montar o DOM e antes da pintura, então o
+   * pulo pro fim acontece num quadro que ninguém vê.
+   */
+  useLayoutEffect(() => {
+    const el = listaMsgRef.current;
+    if (!el) { rolagemRef.current = { conv: null, ultimaId: null, total: 0 }; return; }
+    const antes = rolagemRef.current;
+    const ultima = messages.length ? messages[messages.length - 1] : null;
+    const agora = { conv: selectedId, ultimaId: ultima?.id ?? null, total: messages.length };
+    rolagemRef.current = agora;
+
+    const ajuste = ajusteTopoRef.current;
+    if (ajuste) {
+      ajusteTopoRef.current = null;
+      if (ajuste.conv === selectedId) {
+        // Mensagens anteriores entraram em cima: desloca o que entrou, e o
+        // que a pessoa lia fica parado.
+        el.scrollTop = ajuste.topo + (el.scrollHeight - ajuste.altura);
+        ultimoTopoRef.current = el.scrollTop;
+        return;
+      }
+    }
+
+    if (precisaIrProFim(antes, agora, grudadoRef.current, Boolean(ultima?.id.startsWith('opt-')))) {
+      el.scrollTop = el.scrollHeight;
+      ultimoTopoRef.current = el.scrollTop;
+      grudadoRef.current = true;
+    }
+  }, [selectedId, messages, painelAberto]);
+
+  /**
+   * Foto que termina de carregar depois, ou a caixa de resposta que aparece ao
+   * assumir, mudam a altura sem mudar as mensagens. Quem está no fim continua
+   * no fim.
+   */
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+    const el = listaMsgRef.current;
+    const conteudo = conteudoMsgRef.current;
+    if (!el || !conteudo || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (!grudadoRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      ultimoTopoRef.current = el.scrollTop;
+    });
+    ro.observe(conteudo);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [painelAberto]);
 
   // ── Polling de fallback + refetch ao focar a aba ──────────────────────────
   // Garante que as conversas e mensagens atualizem mesmo se o realtime cair.
   useEffect(() => {
     if (!user?.id) return;
+    let ultimaLista = Date.now();
+    let ultimasMsgs = Date.now();
 
     const refreshList = () => {
-      console.log('[poll] refreshList rodando @', new Date().toLocaleTimeString());
+      ultimaLista = Date.now();
       fetchConversations();
-      const ids = conversationsRef.current.map((c) => c.id);
-      if (ids.length) fetchLastMessages(ids);
+      // Pega de volta prévia que veio velha (conversa carimbada antes de a
+      // mensagem ser gravada).
+      fetchLastMessages(conversationsRef.current);
+    };
+    const refreshAberta = () => {
+      ultimasMsgs = Date.now();
+      if (selectedIdRef.current) fetchMessages(selectedIdRef.current);
     };
 
-    // Lista de conversas a cada 8s; mensagens da conversa aberta a cada 4s
-    const listInterval = setInterval(refreshList, 8000);
-    const msgInterval = setInterval(() => {
-      if (selectedIdRef.current) {
-        console.log('[poll] refreshMessages rodando @', new Date().toLocaleTimeString());
-        refreshMessages(selectedIdRef.current);
-      }
-    }, 4000);
+    // Sem realtime: lista a cada 8s e conversa aberta a cada 4s, como sempre.
+    // Com realtime no ar, os eventos já trazem tudo e o polling vira rede de
+    // segurança: 30s e 10s. Aba escondida não consulta nada — ao voltar, o
+    // foco atualiza na hora.
+    //
+    // Era 8s/4s fixo: a lista INTEIRA (~250 KB) a cada 8s, por aba aberta,
+    // o dia todo.
+    const tick = setInterval(() => {
+      if (document.hidden) return;
+      const agora = Date.now();
+      if (agora - ultimaLista >= (rtListaOkRef.current ? 30_000 : 8_000)) refreshList();
+      if (agora - ultimasMsgs >= (rtMsgsOkRef.current ? 10_000 : 4_000)) refreshAberta();
+    }, 2_000);
 
-    // Ao voltar o foco para a aba (ou trocar de aba), atualiza na hora
+    // Ao voltar o foco para a aba (ou trocar de aba), atualiza na hora.
+    // `focus` e `visibilitychange` chegam juntos: o segundo não repete.
     const onFocus = () => {
       if (document.visibilityState === 'hidden') return;
+      if (Date.now() - ultimaLista < 1_000) return;
       refreshList();
-      if (selectedIdRef.current) refreshMessages(selectedIdRef.current);
+      refreshAberta();
     };
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
 
     return () => {
-      clearInterval(listInterval);
-      clearInterval(msgInterval);
+      clearInterval(tick);
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('focus', onFocus);
     };
-  }, [user?.id, fetchConversations, fetchLastMessages, refreshMessages]);
+  }, [user?.id, fetchConversations, fetchLastMessages, fetchMessages]);
 
+  /**
+   * Clique numa conversa da lista.
+   *
+   * Troca tudo NO MESMO QUADRO: o id, as mensagens que já temos e o spinner.
+   * Deixar as mensagens pro efeito de seleção pintava um quadro com o
+   * cabeçalho da conversa nova e as mensagens da anterior.
+   */
   const selectConversation = useCallback((id: string) => {
+    if (id !== selectedIdRef.current) {
+      const emCache = msgCache.current.get(id);
+      selectedIdRef.current = id;
+      setMessages(emCache ?? SEM_MENSAGENS);
+      setMsgLoading(!emCache);
+    }
     setSelectedId(id);
-    setAlertConvIds((prev) => { const s = new Set(prev); s.delete(id); return s; });
+    setAlertConvIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const s = new Set(prev);
+      s.delete(id);
+      return s;
+    });
   }, []);
+
+  /**
+   * Mensagens anteriores às 100 que abrem com a conversa.
+   *
+   * Antes não havia botão: o polling de 4s trazia a conversa inteira, então
+   * o histórico todo aparecia "sozinho" — às custas de baixar até 308
+   * mensagens a cada 4s. Agora vem quando a pessoa pede.
+   */
+  const [carregandoAnteriores, setCarregandoAnteriores] = useState(false);
+  const [noComeco, setNoComeco] = useState<Set<string>>(() => new Set());
+  const carregarAnteriores = async () => {
+    const convId = selectedId;
+    const el = listaMsgRef.current;
+    const maisAntiga = messages.find((m) => !m.id.startsWith('opt-'));
+    if (!convId || !el || !maisAntiga || carregandoAnteriores) return;
+    setCarregandoAnteriores(true);
+    try {
+      const { data, error } = await supabaseTyped
+        .from('messages')
+        .select(COLUNAS_MSG)
+        .eq('conversation_id', convId)
+        .lt('created_at', maisAntiga.created_at)
+        .order('created_at', { ascending: false })
+        .limit(POR_PAGINA);
+      if (error) throw error;
+      const antigas = ((data ?? []) as unknown as Message[]).slice().reverse();
+      if (antigas.length < POR_PAGINA) setNoComeco((s) => new Set(s).add(convId));
+      if (!antigas.length || selectedIdRef.current !== convId) return;
+      ajusteTopoRef.current = { conv: convId, altura: el.scrollHeight, topo: el.scrollTop };
+      setMessages((prev) => {
+        const ja = new Set(prev.map((m) => m.id));
+        return [...antigas.filter((m) => !ja.has(m.id)), ...prev];
+      });
+    } catch (e) {
+      console.error('[Conversations] mensagens anteriores:', e);
+    } finally {
+      setCarregandoAnteriores(false);
+    }
+  };
 
   // ── realtime: conversations ───────────────────────────────────────────────
 
   useEffect(() => {
     if (!user?.id) return;
     const uid = user.id;
+    // Fechar o canal (desmontar, trocar de usuário) também chama o callback
+    // do subscribe, com CLOSED. Canal que está saindo não fala mais nada.
+    let vivo = true;
 
     const channel = supabaseTyped
       .channel(`conv-list-${uid}-${Math.random().toString(36).slice(2)}`)
@@ -1471,24 +1790,15 @@ export default function Conversations() {
         { event: '*', schema: 'public', table: 'conversations', filter: `user_id=eq.${uid}` },
         (payload) => {
           const { eventType } = payload;
-          console.log('[RT conversations] evento recebido:', eventType);
           if (eventType === 'INSERT') {
             const added = payload.new as Conversation;
             setConversations((prev) => aplicarConversa(prev, added));
           } else if (eventType === 'UPDATE') {
             const updated = payload.new as Conversation;
 
-            // Atualiza preview da última mensagem para esta conversa
-            supabaseTyped
-              .from('messages')
-              .select('id, conversation_id, role, content, wa_message_id, created_at')
-              .eq('conversation_id', updated.id)
-              .order('created_at', { ascending: false })
-              .limit(1)
-              .maybeSingle()
-              .then(({ data }) => {
-                if (data) setLastMessages((prev) => ({ ...prev, [updated.id]: data as Message }));
-              });
+            // A prévia da última mensagem NÃO é buscada aqui: o efeito das
+            // prévias vê o `last_message_at` novo e pede só esta conversa.
+            // Buscar aqui também pedia a prévia a cada mudança de status.
 
             // Dispara alerta quando status muda para 'pending'
             const prevConv = conversationsRef.current.find((c) => c.id === updated.id);
@@ -1515,28 +1825,41 @@ export default function Conversations() {
         },
       )
       .subscribe((status, err) => {
-        console.log('[RT conversations] status:', status, err ? `| err: ${err.message}` : '');
+        if (!vivo) return;
+        rtListaOkRef.current = status === 'SUBSCRIBED';
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[RT conversations]', status, err?.message ?? '');
           fetchConversations();
         }
       });
 
-    return () => { supabaseTyped.removeChannel(channel); };
+    return () => {
+      vivo = false;
+      rtListaOkRef.current = false;
+      supabaseTyped.removeChannel(channel);
+    };
   }, [user?.id, playDing, selectConversation, fetchConversations]);
 
   // ── realtime: messages for selected conversation ──────────────────────────
 
   useEffect(() => {
     if (!selectedId) return;
+    const convId = selectedId;
+    // Trocar de conversa fecha o canal da anterior — e fechar chama o
+    // callback do subscribe com CLOSED. Antes, esse CLOSED buscava as
+    // mensagens da conversa ANTERIOR e as pintava na recém-aberta. Evento que
+    // ainda chegue pelo canal que está saindo também é ignorado.
+    let vivo = true;
+    const daAberta = () => vivo && selectedIdRef.current === convId;
 
     const channel = supabaseTyped
-      .channel(`msgs-${selectedId}-${Math.random().toString(36).slice(2)}`)
+      .channel(`msgs-${convId}-${Math.random().toString(36).slice(2)}`)
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${selectedId}` },
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
         (payload) => {
+          if (!daAberta()) return;
           const newMsg = payload.new as Message;
-          console.log('[RT messages] INSERT recebido:', newMsg.id, newMsg.role);
           setMessages((prev) => {
             // Remove mensagem otimista correspondente, depois adiciona a real
             const withoutOptimistic = prev.filter(
@@ -1546,29 +1869,37 @@ export default function Conversations() {
               ? withoutOptimistic
               : [...withoutOptimistic, newMsg];
           });
-          setLastMessages((prev) => ({ ...prev, [selectedId]: newMsg }));
+          setLastMessages((prev) => ({ ...prev, [convId]: newMsg }));
         },
       )
       .on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${selectedId}` },
+        { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${convId}` },
         (payload) => {
+          if (!daAberta()) return;
           const updated = payload.new as Message;
-          console.log('[RT messages] UPDATE recebido:', updated.id);
-          setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-          setLastMessages((prev) => (prev[selectedId]?.id === updated.id ? { ...prev, [selectedId]: updated } : prev));
+          setMessages((prev) => (prev.some((m) => m.id === updated.id)
+            ? prev.map((m) => (m.id === updated.id ? updated : m))
+            : prev));
+          setLastMessages((prev) => (prev[convId]?.id === updated.id ? { ...prev, [convId]: updated } : prev));
         },
       )
       .subscribe((status, err) => {
-        console.log('[RT messages] status:', status, 'conv:', selectedId, err ? `| err: ${err.message}` : '');
+        if (!vivo) return;
+        rtMsgsOkRef.current = status === 'SUBSCRIBED';
         // Se o canal cair, refaz o fetch para não perder mensagens
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          refreshMessages(selectedId);
+          if (status !== 'CLOSED') console.warn('[RT messages]', status, err?.message ?? '');
+          if (daAberta()) fetchMessages(convId);
         }
       });
 
-    return () => { supabaseTyped.removeChannel(channel); };
-  }, [selectedId, refreshMessages]);
+    return () => {
+      vivo = false;
+      rtMsgsOkRef.current = false;
+      supabaseTyped.removeChannel(channel);
+    };
+  }, [selectedId, fetchMessages]);
 
   // ── actions ───────────────────────────────────────────────────────────────
 
@@ -1853,7 +2184,9 @@ export default function Conversations() {
     return [...conta.entries()].sort((x, y) => y[1] - x[1]);
   }, [conversations, anuncioPorConversa]);
 
-  const filtered = conversations.filter((c) => {
+  // Memorizado: sem isto, cada tecla digitada na caixa de resposta refazia o
+  // filtro e os ~1.400 itens da lista.
+  const filtered = useMemo(() => conversations.filter((c) => {
     if (origem === 'disparos' && !convsDeDisparo.has(c.id)) return false;
     if (origem === 'anuncio') {
       const veioDe = anuncioPorConversa.get(c.id);
@@ -1883,7 +2216,48 @@ export default function Conversations() {
       if (!bateNome && !achadosNaConversa.has(c.id)) return false;
     }
     return true;
-  });
+  }), [
+    conversations, origem, convsDeDisparo, anuncioPorConversa, adEscolhido,
+    filtroCanal, filtroNumero, filter, search, achadosNaConversa,
+  ]);
+
+  // Os itens da lista só mudam quando muda o que eles mostram. Clicar numa
+  // conversa re-renderiza DUAS linhas (a que sai e a que entra), não todas.
+  const itensLista = useMemo(() => filtered.map((conv) => (
+    <ConvItem
+      key={conv.id}
+      conv={conv}
+      lastMsg={lastMessages[conv.id] ?? null}
+      active={conv.id === selectedId}
+      isAlert={alertConvIds.has(conv.id)}
+      onSelect={selectConversation}
+      onPrefetch={prefetchMensagens}
+      rotuloNumero={rotulosNumero[String((conv as { phone_number_id?: string | null }).phone_number_id ?? '')]}
+      anuncio={anuncioPorConversa.get(conv.id)}
+      trecho={achadosNaConversa.get(conv.id)}
+    />
+  )), [
+    filtered, lastMessages, selectedId, alertConvIds, selectConversation, prefetchMensagens,
+    rotulosNumero, anuncioPorConversa, achadosNaConversa,
+  ]);
+
+  // Mesma coisa nas bolhas: digitar a resposta não refaz as 100 mensagens.
+  const bolhas = useMemo(() => messages.map((msg, i) => {
+    // Divisor quando VIRA o dia. Comparado contra a mensagem anterior, não
+    // contra hoje: é a troca de dia dentro da conversa que marca o corte.
+    const anterior = i > 0 ? messages[i - 1] : null;
+    const rotulo = rotuloDoDia(msg.created_at);
+    const mudouODia = !anterior || rotuloDoDia(anterior.created_at) !== rotulo;
+    return (
+      <React.Fragment key={msg.id}>
+        {mudouODia && rotulo && <DivisorDeData rotulo={rotulo} />}
+        <Bubble
+          msg={msg}
+          campanha={msg.campaign_id ? campanhas[msg.campaign_id] : undefined}
+        />
+      </React.Fragment>
+    );
+  }), [messages, campanhas]);
 
   // ─── render ───────────────────────────────────────────────────────────────
 
@@ -2143,19 +2517,7 @@ export default function Conversations() {
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {filtered.length === 0
             ? <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Nenhuma conversa encontrada.</div>
-            : filtered.map((conv) => (
-              <ConvItem
-                key={conv.id}
-                conv={conv}
-                lastMsg={lastMessages[conv.id] ?? null}
-                active={conv.id === selectedId}
-                isAlert={alertConvIds.has(conv.id)}
-                onClick={() => selectConversation(conv.id)}
-                rotuloNumero={rotulosNumero[String((conv as { phone_number_id?: string | null }).phone_number_id ?? '')]}
-                anuncio={anuncioPorConversa.get(conv.id)}
-                trecho={achadosNaConversa.get(conv.id)}
-              />
-            ))}
+            : itensLista}
         </div>
       </div>
 
@@ -2258,29 +2620,39 @@ export default function Conversations() {
           </div>
 
           {/* messages */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', background: 'var(--bg-main)' }}>
-            {msgLoading
-              ? <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40 }}><Loader2 size={24} style={{ animation: 'spin 1s linear infinite', color: 'var(--primary)' }} /></div>
-              : messages.length === 0
-                ? <div style={{ textAlign: 'center', color: 'var(--text-secondary)', paddingTop: 40, fontSize: '0.85rem' }}>Nenhuma mensagem ainda.</div>
-                : messages.map((msg, i) => {
-                    // Divisor quando VIRA o dia. Comparado contra a mensagem
-                    // anterior, não contra hoje: é a troca de dia dentro da
-                    // conversa que marca o corte.
-                    const anterior = i > 0 ? messages[i - 1] : null;
-                    const rotulo = rotuloDoDia(msg.created_at);
-                    const mudouODia = !anterior || rotuloDoDia(anterior.created_at) !== rotulo;
-                    return (
-                      <React.Fragment key={msg.id}>
-                        {mudouODia && rotulo && <DivisorDeData rotulo={rotulo} />}
-                        <Bubble
-                          msg={msg}
-                          campanha={msg.campaign_id ? campanhas[msg.campaign_id] : undefined}
-                        />
-                      </React.Fragment>
-                    );
-                  })}
-            <div ref={messagesEndRef} />
+          <div
+            ref={listaMsgRef}
+            onScroll={aoRolarMensagens}
+            style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', background: 'var(--bg-main)' }}
+          >
+            {/* Embrulho só pra medir: o ResizeObserver olha a altura daqui. */}
+            <div ref={conteudoMsgRef}>
+              {msgLoading
+                ? <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40 }}><Loader2 size={24} style={{ animation: 'spin 1s linear infinite', color: 'var(--primary)' }} /></div>
+                : messages.length === 0
+                  ? <div style={{ textAlign: 'center', color: 'var(--text-secondary)', paddingTop: 40, fontSize: '0.85rem' }}>Nenhuma mensagem ainda.</div>
+                  : (
+                    <>
+                      {messages.length >= POR_PAGINA && !noComeco.has(selectedConv.id) && (
+                        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+                          <button
+                            type="button"
+                            onClick={carregarAnteriores}
+                            disabled={carregandoAnteriores}
+                            style={{
+                              fontSize: '0.75rem', padding: '4px 12px', borderRadius: 999,
+                              border: '1px solid var(--border)', background: 'var(--bg-card)',
+                              color: 'var(--text-secondary)', cursor: carregandoAnteriores ? 'default' : 'pointer',
+                            }}
+                          >
+                            {carregandoAnteriores ? 'Carregando…' : 'Carregar mensagens anteriores'}
+                          </button>
+                        </div>
+                      )}
+                      {bolhas}
+                    </>
+                  )}
+            </div>
           </div>
 
           {/* agent input — disponível quando humano assumiu */}
