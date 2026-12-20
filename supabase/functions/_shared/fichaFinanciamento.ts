@@ -211,6 +211,37 @@ export function camposFaltando(f: FichaDados): string[] {
   return falta;
 }
 
+// ── O mini-formulário ───────────────────────────────────────────────────────
+//
+// Pedido da loja em 20/12: a ficha ia em quatro rodadas de duas perguntas, e
+// a conversa ficava maçante — o cliente desistia no meio. Agora vai tudo numa
+// mensagem só, num formato que ele copia, preenche e devolve.
+//
+// O texto sai daqui, pronto, e não do modelo: assim todo cliente recebe os
+// mesmos campos na mesma ordem, e nenhum some porque o modelo resumiu.
+// Os rótulos casam com camposFaltando — campo novo lá precisa de linha aqui.
+const LINHAS_FORMULARIO: Record<string, string> = {
+  nome_completo:   'Nome completo:',
+  cpf:             'CPF:',
+  data_nascimento: 'Data de nascimento:',
+  email:           'E-mail:',
+  cidade_uf:       'Cidade/UF:',
+  tem_cnh:         'Tem CNH? (sim/não):',
+  valor_entrada:   'Entrada em R$ (0 se não tiver):',
+  prazos:          'Prazo (36, 48 ou 60x):',
+};
+
+/** A mensagem com os campos que faltam, pronta pra mandar ao cliente.
+ *  `primeira` = a ficha está começando agora (abre com a explicação). */
+export function montarFormulario(faltando: string[], primeira: boolean): string {
+  const linhas = faltando.map((f) => LINHAS_FORMULARIO[f]).filter(Boolean);
+  if (!linhas.length) return '';
+  const abertura = primeira
+    ? 'Pra adiantar sua ficha de financiamento, me manda tudo numa mensagem só — é só copiar, preencher e enviar 👇'
+    : 'Só falta isso aqui pra fechar sua ficha 👇';
+  return `${abertura}\n\n${linhas.join('\n')}`;
+}
+
 // ── Autorização ─────────────────────────────────────────────────────────────
 
 export const TEXTO_AUTORIZACAO =

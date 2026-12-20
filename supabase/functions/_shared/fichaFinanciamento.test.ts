@@ -70,3 +70,19 @@ assert.equal(acharCarroPelaDescricao('Onix 2018', estoque)?.id, 'b');
 assert.equal(acharCarroPelaDescricao('Ônix', estoque), null, 'três Onix: não chuta');
 assert.equal(acharCarroPelaDescricao('Gol 2014', estoque), null);
 console.log('ok — carro pela descrição');
+
+// Mini-formulário (20/12): tudo numa mensagem só, e só o que falta
+import { montarFormulario } from './fichaFinanciamento.ts';
+const todos = camposFaltando({});
+const inteiro = montarFormulario(todos, true);
+assert.match(inteiro, /numa mensagem só/);
+for (const rotulo of ['Nome completo:', 'CPF:', 'Data de nascimento:', 'E-mail:', 'Cidade/UF:', 'Tem CNH?', 'Entrada em R$', 'Prazo']) {
+  assert.ok(inteiro.includes(rotulo), `formulário sem "${rotulo}"`);
+}
+assert.equal(inteiro.split('\n').filter((l) => l.endsWith(':')).length, todos.length, 'uma linha por campo que falta');
+const resto = montarFormulario(['cpf', 'email'], false);
+assert.match(resto, /^Só falta isso aqui/);
+assert.ok(resto.includes('CPF:') && resto.includes('E-mail:'));
+assert.ok(!resto.includes('Nome completo:'), 'não pede de novo o que já veio');
+assert.equal(montarFormulario([], false), '', 'nada faltando, nada a mandar');
+console.log('ok — mini-formulário');

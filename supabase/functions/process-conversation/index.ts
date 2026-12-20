@@ -11,7 +11,7 @@ import { exigirServidor } from '../_shared/autorizacao.ts';
 import {
   soDigitos, cpfValido, mascararCpf, parseDataNascimento, idadeEm, normalizarEmail, normalizarUf,
   normalizarPrazos, sexoPeloNome, camposFaltando, perguntaDeAutorizacaoFeita, TEXTO_AUTORIZACAO,
-  acharCarroPelaDescricao,
+  acharCarroPelaDescricao, montarFormulario,
 } from '../_shared/fichaFinanciamento.ts';
 
 // deploy: vendas ETAPA A (consultar_estoque cruza visitas) + fixes agendamento (8380dc1)
@@ -226,16 +226,6 @@ function mergeConsecutiveRoles(
 
 // ─── definição das ferramentas ────────────────────────────────────────────────
 
-// Cálculo de financiamento — Tabela Price. Pura, sem IA.
-// parcela = VF * (i*(1+i)^n) / ((1+i)^n - 1); i = taxa mensal decimal; n = parcelas.
-function calcParcelaPrice(valorFinanciado: number, taxaMensalPct: number, n: number): number {
-  if (valorFinanciado <= 0 || n <= 0) return 0;
-  const i = (Number(taxaMensalPct) || 0) / 100;
-  if (i <= 0) return valorFinanciado / n; // sem juros
-  const fator = Math.pow(1 + i, n);
-  return valorFinanciado * (i * fator) / (fator - 1);
-}
-
 const TOOLS = [
   {
     name: 'consultar_estoque',
@@ -367,9 +357,11 @@ const TOOLS = [
   {
     name: 'salvar_ficha_financiamento',
     description:
-      'Salva na ficha de financiamento os dados que o cliente acabou de informar. SÓ use se a seção "Ficha de financiamento" do prompt mandar. '
-      + 'Mande SÓ os campos que o cliente informou agora — a ficha guarda o resto entre as mensagens. '
-      + 'A resposta diz o que ficou inválido (peça de novo ao cliente), o que ainda falta (pergunte, no máximo 2 por mensagem) '
+      'Monta e salva a ficha de financiamento. SÓ use se a seção "Ficha de financiamento" do prompt mandar. '
+      + 'Chame NA HORA em que o cliente quiser financiar, mesmo sem dado nenhum (mande só veiculo_descricao, se souber o carro): '
+      + 'a resposta traz o `formulario` pronto — envie EXATAMENTE como veio, numa mensagem só. '
+      + 'Quando o cliente devolver o formulário preenchido, chame de novo com TODOS os campos que ele mandou, de uma vez — a ficha guarda o resto. '
+      + 'A resposta diz o que ficou inválido, o que ainda falta (já com um `formulario` só com isso) '
       + 'e, quando tudo estiver completo, o texto EXATO da autorização para você perguntar. '
       + 'Depois que o cliente responder à autorização, chame de novo com autorizou=true (sim claro) ou autorizou=false (não ou dúvida).',
     input_schema: {
@@ -388,21 +380,6 @@ const TOOLS = [
         veiculo_descricao: { type: 'string', description: 'Sem id fresco, mande o carro que o cliente escolheu como apareceu no estoque: marca, modelo, versão e ano (ex.: "Chevrolet Onix 1.0 LS 2014"). Mande assim que souber o carro' },
         autorizou:       { type: 'boolean', description: 'SÓ depois de fazer a pergunta de autorização: true se respondeu sim claramente, false se negou ou ficou em dúvida' },
       },
-    },
-  },
-  {
-    name: 'simular_financiamento',
-    description:
-      'Calcula ESTIMATIVAS de parcela (Tabela Price) com a config da loja. Devolve DOIS OU TRÊS cenários de uma vez: sem entrada, com a entrada padrão da loja e, se o cliente informou alguma, com a dele. Apresente TODOS juntos, em texto corrido, dizendo qual é qual — a comparação é o que ajuda o cliente a decidir. Sempre como estimativa, com o disclaimer, e convidando a simular na loja porque depende de aprovação de crédito.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        car_price:      { type: 'number',  description: 'Preço do carro escolhido (do consultar_estoque)' },
-        down_payment:   { type: 'number',  description: 'Entrada em dinheiro informada pelo cliente (default 0)' },
-        trade_in_value: { type: 'number',  description: 'Valor estimado da troca, se houver (default 0)' },
-        installments:   { type: 'integer', description: 'Prazo em meses; se não informado, usa o máximo da loja' },
-      },
-      required: ['car_price'],
     },
   },
   {
@@ -1851,10 +1828,10 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
 
     let proximoPasso: string;
     if (autorizacaoMsg) proximoPasso = autorizacaoMsg;
-    else if (Object.keys(invalidos).length) proximoPasso = 'Peça de novo, com gentileza, o que ficou inválido (veja `invalidos`).';
-    else if (faltando.length) proximoPasso = `Pergunte o que falta, no máximo 2 itens por mensagem: ${faltando.map((f) => ROTULOS[f]).join(', ')}.`;
+    else if (Object.keys(invalidos).length) proximoPasso = 'Diga em UMA frase curta o que ficou inválido (veja `invalidos`) e, na MESMA mensagem, mande o `formulario` exatamente como veio.';
+    else if (faltando.length) proximoPasso = 'Mande o `formulario` exatamente como veio, numa mensagem só. NÃO pergunte campo por campo.';
     else if (pronta) proximoPasso = 'Ficha pronta e autorizada. Diga que os dados foram para a equipe da loja, que vai simular nos bancos e responder por aqui. NÃO prometa aprovação, taxa, valor de parcela nem prazo de resposta.';
-    else if (merged.recusou_em) proximoPasso = 'O cliente não autorizou. Não insista e não peça de novo. Ofereça a estimativa (se houver) ou falar com o vendedor.';
+    else if (merged.recusou_em) proximoPasso = 'O cliente não autorizou. Não insista e não peça de novo. Ofereça falar com o vendedor.';
     else proximoPasso = `Ficha completa. Agora pergunte a autorização com este texto, sem mudar nada: "${TEXTO_AUTORIZACAO}"`;
 
     return {
@@ -1862,117 +1839,10 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
       status: upd.status,
       invalidos,
       faltando: faltando.map((f) => ROTULOS[f]),
+      // Só existe enquanto falta algo. `primeira` = a ficha nasceu nesta
+      // chamada: abre com a explicação; depois, só "falta isso aqui".
+      formulario: faltando.length ? montarFormulario(faltando, !fichaAtual) : undefined,
       proximo_passo: proximoPasso,
-    };
-  }
-
-  if (name === 'simular_financiamento') {
-    // Pedir simulação é PROPOSTA: saiu de "estou olhando" pra "quanto fica".
-    await avancarFunil(supabase, userId, customerPhone, 'proposta', log);
-    const carPrice = Number(input.car_price ?? 0);
-    const downPayment = Number(input.down_payment ?? 0);
-    const tradeIn = Number(input.trade_in_value ?? 0);
-
-    const { data: cfg } = await supabase
-      .from('company_settings')
-      .select('financing_enabled, financing_interest_rate, financing_max_installments, financing_min_down_payment_percent')
-      .eq('user_id', userId).single();
-
-    // Desligado → fallback: coletar + escalar (não calcula)
-    if (!cfg || cfg.financing_enabled !== true) {
-      return { disponivel: false, mensagem: 'Simulação automática não está ativa. Colete entrada/prazo e acione chamar_atendente pra um especialista simular.' };
-    }
-    if (!carPrice || carPrice <= 0) {
-      return { sucesso: false, mensagem: 'Preço do carro não informado — use consultar_estoque e passe o car_price.' };
-    }
-
-    const taxa   = Number(cfg.financing_interest_rate ?? 0);
-    const maxN   = Number(cfg.financing_max_installments ?? 48);
-    const minPct = Number(cfg.financing_min_down_payment_percent ?? 0);
-
-    let n = Number(input.installments ?? maxN) || maxN;
-    if (n > maxN) n = maxN; // teto de parcelas
-
-    const entradaTotal = downPayment + tradeIn;
-
-    // TRÊS cenários, sempre juntos.
-    //
-    // Antes a simulação devolvia um número só e recusava tudo abaixo da entrada
-    // mínima — ou seja, quem perguntava "dá pra financiar tudo?" ouvia um não
-    // seco e ia embora. Só que financiar 100% existe: depende do banco e do
-    // perfil, e quem decide isso é a análise de crédito, não o nosso cálculo.
-    //
-    // Mostrar sem entrada E com entrada lado a lado faz duas coisas ao mesmo
-    // tempo: responde o que a pessoa perguntou e deixa visível o quanto a
-    // entrada derruba a parcela. É o argumento do vendedor, feito por conta.
-    const pctComEntrada = minPct > 0 ? minPct : 20;
-
-    const monta = (rotulo: string, entrada: number, nota: string) => {
-      const financiado = Math.max(0, carPrice - entrada);
-      return {
-        rotulo,
-        entrada: Math.round(entrada),
-        entrada_percent: carPrice > 0 ? Math.round((entrada / carPrice) * 100) : 0,
-        valor_financiado: Math.round(financiado),
-        parcelas: n,
-        valor_parcela: Math.round(calcParcelaPrice(financiado, taxa, n) * 100) / 100,
-        nota,
-      };
-    };
-
-    const cenarios = [
-      monta('Sem entrada', 0, 'Financiando o valor total. Nem todo banco aceita, e depende da análise de crédito.'),
-      monta(`Com ${pctComEntrada}% de entrada`, carPrice * (pctComEntrada / 100), 'Entrada derruba a parcela e amplia as opções de banco.'),
-    ];
-
-    // O cenário da entrada que o CLIENTE informou só entra se ele informou
-    // alguma e ela for diferente das outras duas — repetir o mesmo número com
-    // outro rótulo confunde em vez de ajudar.
-    if (entradaTotal > 0 && Math.abs(entradaTotal - carPrice * (pctComEntrada / 100)) > 1) {
-      cenarios.push(monta(
-        tradeIn > 0 ? 'Com a sua entrada + troca' : 'Com a entrada que você falou',
-        entradaTotal,
-        'Considera o que você informou' + (tradeIn > 0 ? ', somando a avaliação estimada da troca.' : '.'),
-      ));
-    }
-
-    const valorFinanciado = Math.max(0, carPrice - entradaTotal);
-    const parcela = calcParcelaPrice(valorFinanciado, taxa, n);
-
-    log.info('simulação calculada', {
-      action: 'simular_financiamento',
-      preco: carPrice,
-      entrada: entradaTotal,
-      financiado: valorFinanciado,
-      taxaMes: taxa,
-      parcelas: n,
-      parcela: Math.round(parcela * 100) / 100,
-    });
-
-    // Salva no lead (na qualificação financeira — financial_info)
-    try {
-      const { data: lead } = await supabase.from('leads')
-        .select('id, financial_info').eq('user_id', userId).eq('phone', customerPhone).maybeSingle();
-      if (lead) {
-        const resumo = `Simulação: ${n}x de R$ ${parcela.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} | entrada R$ ${entradaTotal.toLocaleString('pt-BR')} (dinheiro ${downPayment.toLocaleString('pt-BR')} + troca ${tradeIn.toLocaleString('pt-BR')}) | financiado R$ ${valorFinanciado.toLocaleString('pt-BR')} | taxa ${taxa}%/mês`;
-        const novo = lead.financial_info ? `${lead.financial_info}\n${resumo}` : resumo;
-        await supabase.from('leads').update({ financial_info: novo, updated_at: new Date().toISOString() }).eq('id', lead.id);
-      }
-    } catch (e) { log.error('erro ao salvar simulação no lead', { action: 'simular_financiamento', error: e }); }
-
-    return {
-      sucesso: true,
-      cenarios,
-      taxa_mes: taxa,
-      // Mantidos para não quebrar nada que já lia estes campos.
-      valor_financiado: Math.round(valorFinanciado),
-      parcelas: n,
-      valor_parcela: Math.round(parcela * 100) / 100,
-      disclaimer: 'Estimativa. O valor exato depende da análise de crédito do banco e do perfil do cliente.',
-      mensagem: 'Apresente os cenários JUNTOS, em texto corrido e curto, dizendo qual é sem entrada e qual é com entrada. '
-        + 'Explique numa frase que alguns bancos pedem entrada. '
-        + 'Feche convidando pra simular na loja, porque depende de aprovação de crédito. '
-        + 'NUNCA diga que é o valor final e NUNCA monte tabela nem lista com marcadores.',
     };
   }
 
@@ -2033,8 +1903,7 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
       valor_estimado: estimado,
       teto_aplicado: nota * 10 > teto,
       mensagem: 'Diga o valor estimado explicando a conta em UMA frase (a nota que ele mesmo deu aplicada sobre a FIPE). '
-        + 'Deixe claro que é estimativa e que o valor real sai vendo o carro na loja. '
-        + 'Se ele já escolheu um veículo, use este valor como entrada em simular_financiamento.',
+        + 'Deixe claro que é estimativa e que o valor real sai vendo o carro na loja.',
     };
   }
 
@@ -3307,30 +3176,35 @@ Regras:
 
   const visitReminderBlock = `\n\n## Resposta do cliente ao lembrete de visita\n\nSe o cliente responde algo como "não vou poder ir", "preciso desmarcar", "vou cancelar", "tô com problema" ou "vou ter que remarcar" (normalmente após um lembrete de visita):\n\n1. Mostre empatia ("Tudo bem, imprevistos acontecem!").\n2. Pergunte: "Você prefere remarcar pra outro horário ou cancelar de vez?"\n3. Se quiser REMARCAR: chame a tool cancelar_visita (cancela o agendamento atual) e em seguida conduza uma nova marcação seguindo o fluxo normal (dia → período → confirmação).\n4. Se quiser CANCELAR: chame a tool cancelar_visita e responda algo acolhedor: "Sem problemas, fica pra próxima! Quando quiser voltar, é só me chamar."\n\nSe o cliente responder positivamente ("ok", "tô indo", "estou a caminho"), apenas confirme: "Perfeito, te esperamos! 😊"`;
 
-  // Financiamento — bloco condicional ao toggle financing_enabled.
-  const financingEnabled = settings.financing_enabled === true;
-  const financingBlock = financingEnabled
-    ? `2. Pra simular, pergunte UMA de cada vez só o que falta: entrada em dinheiro, se tem carro na troca, e prazo (sem prazo, usa o máximo da loja). NÃO peça CPF.\n3. Chame simular_financiamento com o car_price vindo do consultar_estoque. Se voltar entrada_insuficiente, diga o mínimo e pergunte se ele consegue complementar — nunca calcule abaixo dele.`
-    : `2. Se o cliente quiser simular financiamento, COLETE um por vez: entrada, prazo e (opcional) o veículo. NÃO peça CPF.\n3. Depois chame coletar_dados_financiamento e em seguida chamar_atendente. Diga: "Já anotei seus dados! Em instantes um especialista entra em contato com a simulação exata 😊".`;
-
-  // Ficha de financiamento (migration 127). Quando ligada, SUBSTITUI o
-  // "NÃO peça CPF" dos dois blocos acima: a loja quer a ficha pronta pra
-  // mandar pros bancos. Só no WhatsApp — nos sociais não temos telefone.
+  // ── Financiamento ─────────────────────────────────────────────────────────
+  //
+  // O bot NÃO simula mais (20/12, pedido da loja): a estimativa de parcela pela
+  // Tabela Price "não estava dando certo" e saiu — tool, cálculo e tela. Quem
+  // simula é a equipe, nos bancos, com a ficha que o bot monta.
+  //
+  // E a ficha agora vai num mini-formulário, de uma vez. Em quatro rodadas de
+  // duas perguntas a conversa ficava maçante e o cliente largava no meio.
+  //
+  // Ficha ligada (migration 127) só no WhatsApp — nos sociais não temos
+  // telefone, e CPF em DM é outra conversa de privacidade. Sem ela, o bot só
+  // anota entrada e prazo e passa pra equipe.
   const fichaAtiva = settings.ficha_financiamento_ativa === true && canal === 'whatsapp';
+  const financingBlock = fichaAtiva ? '' :
+    `2. Se o cliente quiser financiar, peça NUMA mensagem só: nome completo, valor de entrada, prazo que prefere (36, 48 ou 60x) e qual carro, se ainda não souber. NÃO peça CPF.\n`
+    + `3. Com a resposta, chame coletar_dados_financiamento e em seguida chamar_atendente. Diga: "Já anotei seus dados! Em instantes um especialista te chama com a simulação 😊".\n`
+    + `4. NUNCA calcule, estime nem invente parcela, taxa ou aprovação — quem simula é a equipe, nos bancos.`;
   const fichaBlock = fichaAtiva
-    ? `\n\n### Ficha de financiamento (vale MAIS que a regra "NÃO peça CPF" acima)\n\n`
-      + `Esta loja simula o financiamento nos bancos. Quando o cliente quiser financiar de verdade ${financingEnabled ? '(depois da estimativa, se ele quiser seguir, ou se pedir a simulação real)' : '(perguntou de parcela, financiamento ou "quanto fica por mês")'}, ofereça: "Quer que eu já adiante sua ficha pra loja simular nos bancos? Leva um minutinho."\n\n`
-      + `Se ele topar:\n`
-      + `1. Pergunte no MÁXIMO 2 coisas por mensagem, nesta ordem: nome completo e CPF → data de nascimento e e-mail → cidade e se tem CNH → entrada e prazo (se ele não souber o prazo, use 36, 48 e 60). Pule o que ele já disse na conversa.\n`
-      + `2. A cada resposta, chame salvar_ficha_financiamento SÓ com os campos novos, e siga o \`proximo_passo\` que ela devolver. Se vier algo em \`invalidos\`, peça de novo com gentileza.\n`
-      + `3. NUNCA pergunte o sexo do cliente — a loja preenche.\n`
-      + `4. O telefone é este WhatsApp — não pergunte.\n`
-      + `   Assim que souber QUAL carro do estoque ele quer, mande veiculo_descricao (marca, modelo, versão e ano) junto com o próximo salvar_ficha_financiamento.
-`
-      + `5. Quando a ficha estiver completa, a ferramenta devolve o texto da autorização. Pergunte EXATAMENTE aquele texto, sozinho na mensagem. Na resposta do cliente, chame de novo com autorizou=true (sim claro) ou autorizou=false (não, dúvida, "pra que isso?"). Se ele perguntar por que, explique que é só pra simulação nos bancos e pergunte de novo.\n`
+    ? `\n\n### Ficha de financiamento\n\n`
+      + `Esta loja simula o financiamento nos bancos com a ficha que você monta. Você NUNCA calcula, estima nem inventa parcela, taxa ou aprovação.\n\n`
+      + `Quando o cliente quiser financiar (perguntou de financiamento, parcela, "quanto fica por mês", "dá pra financiar?"):\n`
+      + `1. Chame salvar_ficha_financiamento NA HORA — não pergunte antes se ele quer. Se já souber qual carro do estoque ele quer, mande veiculo_descricao (marca, modelo, versão e ano); se ele já tiver dito algum dado na conversa, mande junto.\n`
+      + `2. Envie o \`formulario\` que ela devolver EXATAMENTE como veio, numa mensagem só. Pode pôr UMA frase curta antes ("Show, bora adiantar!"). NÃO pergunte campo por campo.\n`
+      + `3. Quando ele responder, chame salvar_ficha_financiamento com TODOS os campos que vieram, de uma vez, e siga o \`proximo_passo\`. Se faltou algo ou veio inválido, ela devolve um formulário só com isso — mande do mesmo jeito.\n`
+      + `4. NUNCA pergunte o sexo do cliente — a loja preenche. O telefone é este WhatsApp — não pergunte.\n`
+      + `5. Com a ficha completa, a ferramenta devolve o texto da autorização. Pergunte EXATAMENTE aquele texto, sozinho na mensagem. Na resposta do cliente, chame de novo com autorizou=true (sim claro) ou autorizou=false (não, dúvida, "pra que isso?"). Se ele perguntar por que, explique que é só pra simulação nos bancos e pergunte de novo.\n`
       + `6. NUNCA repita o CPF inteiro na conversa.\n`
       + `7. Ficha pronta NÃO é aprovação: não prometa aprovação, taxa, parcela nem prazo de resposta. Diga que a equipe simula nos bancos e responde por aqui. Não chame chamar_atendente por causa da ficha — a equipe já é avisada.\n`
-      + `8. Se ele não quiser passar os dados, respeite: siga com ${financingEnabled ? 'a estimativa' : 'entrada e prazo pelo fluxo normal'} e não peça de novo.`
+      + `8. Se ele não quiser passar os dados, respeite: ofereça falar com o vendedor e não peça de novo.`
     : '';
 
   const delayedEnabled = settings.delayed_schedule_enabled !== false; // default ON
@@ -4079,34 +3953,36 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   const isFirstMessage = (botCount ?? 0) === 0;
 
   // ── 3. Debounce com RESET: o cliente costuma responder em vários balões com
-  //    pausas. Espera ~9s de SILÊNCIO (o timer zera a cada mensagem nova), com
-  //    teto de 30s, pra juntar tudo num lote só. O lock atômico abaixo garante
-  //    que só UMA invocação processe o lote. Pulado para boas-vindas.
+  //    pausas. Espera um SILÊNCIO curto (o timer zera a cada mensagem nova),
+  //    com teto, pra juntar o que ele mandou de enfiada num lote só. O lock
+  //    atômico abaixo garante que só UMA invocação processe o lote. Pulado
+  //    para boas-vindas.
   if (!isFirstMessage) {
-    // 9s era curto demais. Medindo a conversa do Walisson (22/11), as pausas
-    // REAIS entre as frases dele foram de 12, 16, 16 e 25 segundos — cada uma
-    // virou um turno separado, e cada turno fechou com a mesma pergunta.
-    // 14s pega a maioria dos bursts sem deixar o bot lento; o que escapar é
-    // tratado pela notaDeEco, que proíbe repetir o que acabou de sair.
-    const QUIET_MS = 14000;     // silêncio necessário pra considerar que terminou de digitar
-    const MAX_TOTAL_MS = 45000; // teto de segurança
-    const POLL_MS = 2000;
+    // ── Histórico do número ───────────────────────────────────────────────
+    // 9s → 14s em 22/11: o Walisson digitava com pausas de 12 a 25s e cada
+    // frase virava um turno com a mesma pergunta de fechamento.
+    // 14s → 4s em 20/12, pedido da loja: o bot tem que responder em até ~5s.
+    // Demora custa mais atendimento do que um turno a mais. O preço é voltar
+    // a quebrar quem digita devagar em dois turnos; a notaDeEco (que proíbe
+    // repetir o que acabou de sair) é quem segura isso.
+    //
+    // O silêncio é contado da HORA DA MENSAGEM, não de quando esta função
+    // começou a esperar. Contando do início da espera, os 2s que o webhook já
+    // segurou (ESPERA_LOTE_MS) somavam por cima — e o "4s" virava 6s.
+    const QUIET_MS = 4000;      // silêncio desde a última mensagem do cliente
+    const MAX_TOTAL_MS = 15000; // teto: cliente que não para de mandar
+    const POLL_MS = 1000;
     const startedAt = Date.now();
 
-    const latestCustomerId = async (): Promise<string | null> => {
+    const ultimaDoCliente = async (): Promise<number | null> => {
       const { data } = await supabase
-        .from('messages').select('id')
+        .from('messages').select('created_at')
         .eq('conversation_id', conversationId).eq('role', 'customer')
         .order('created_at', { ascending: false }).limit(1).maybeSingle();
-      return data?.id ?? null;
+      return data?.created_at ? (Date.parse(data.created_at) || null) : null;
     };
 
-    let lastMsgId = await latestCustomerId();
-    let lastChangeAt = Date.now();
-
     while (true) {
-      await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS));
-
       // Aborta cedo se a conversa virou handoff (pending/human) durante a espera.
       const { data: fresh } = await supabase
         .from('conversations').select('status').eq('id', conversationId).maybeSingle();
@@ -4115,15 +3991,20 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
         return new Response('OK', { status: 200 });
       }
 
-      const nowId = await latestCustomerId();
-      if (nowId !== lastMsgId) { lastMsgId = nowId; lastChangeAt = Date.now(); } // msg nova → reseta o timer
-
-      const quietFor = Date.now() - lastChangeAt;
+      // Mensagem nova do cliente move `ultimaEm` pra frente — é o reset.
+      // Relógio do banco x relógio da função: diferença de ms, mas nunca
+      // negativa, senão o lote ficaria preso até o teto.
+      const ultimaEm = (await ultimaDoCliente()) ?? startedAt;
+      const quietFor = Math.max(0, Date.now() - ultimaEm);
       const total    = Date.now() - startedAt;
       if (quietFor >= QUIET_MS || total >= MAX_TOTAL_MS) {
         log.info('processando lote', { action: 'debounce', silencioSeg: Math.round(quietFor / 1000), totalSeg: Math.round(total / 1000) });
         break;
       }
+
+      // Dorme só o que falta pro silêncio fechar (no máximo POLL_MS): sem
+      // isso, a resposta sairia até 1s depois do necessário.
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(POLL_MS, QUIET_MS - quietFor)));
     }
   }
 

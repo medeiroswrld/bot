@@ -329,9 +329,9 @@ const AbaLoja = () => (
 
 const AbaDocumentos = () => (
   <SettingsView
-    grupos={['contrato', 'financiamento']}
+    grupos={['contrato']}
     cabecalho={<Cabecalho titulo="Documentos"
-      texto="Contrato de venda, outros modelos, nota fiscal e financiamento." />}
+      texto="Contrato de venda, outros modelos e nota fiscal." />}
     extras={<><OutrosContratos /><NotaFiscal /></>}
   />
 );
