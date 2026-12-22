@@ -4,6 +4,7 @@ import {
   LayoutDashboard, CarFront, Users, Calendar, Settings,
   Bell, LogOut, Loader2, MessageCircle, Bot,
   Sun, Moon, Megaphone, Menu, LifeBuoy, Wallet, CreditCard,
+  ChevronDown, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import './App.css';
 
@@ -53,9 +54,10 @@ const RetornoInstagram = lazy(() =>
 
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
 
-// Telas do mesmo assunto viram ABAS dentro de um item só da barra lateral.
-// `path` é pra onde o item leva; `tabs` (quando existe) é o que aparece no topo
-// da página. De 11 itens pra 8 — e a barra deixa de estourar a altura da tela.
+// Telas do mesmo assunto ficam num item só da barra lateral.
+// `path` é pra onde o item leva; `tabs` (quando existe) são os SUBITENS que
+// abrem embaixo dele, na própria barra. Já foram abas no topo da página, mas
+// ali só via as opções quem já tinha entrado no grupo.
 const NAV_ITEMS = [
   // `cobre`: páginas que abrem a partir do Início e mantêm o item aceso.
   { name: 'Início',    icon: <LayoutDashboard size={18} />, path: '/', cobre: ['/', '/tempo-de-resposta'] },
@@ -120,7 +122,23 @@ const NAV_ITEMS = [
 // Todos os caminhos que um item cobre (o próprio + os das abas).
 const itemPaths = (item) => item.cobre ?? (item.tabs ? item.tabs.map((t) => t.path) : [item.path]);
 
-const Sidebar = ({ aberta = false, onFechar = () => {} }) => {
+// Casa um caminho com um subitem. Exato, ou prefixo seguido de barra.
+//
+// `startsWith` cru não serve porque os caminhos são ANINHADOS: com
+// `/assistente` e `/assistente/canais` no mesmo grupo, estar em canais
+// acenderia os dois. Prefixo com barra separa as duas coisas, e `/campanhas`
+// continua aceso em `/campanhas/123`, que é o motivo de não ser só igualdade.
+const casaAba = (pathname, base) =>
+  pathname === base || pathname.startsWith(base + '/');
+
+// O subitem aberto: o mais longo entre os que casam. `/assistente` casa com
+// tudo que começa por ele; o certo é sempre o mais específico.
+const subitemAtivo = (item, pathname) =>
+  item.tabs
+    .filter((t) => casaAba(pathname, t.path))
+    .sort((a, b) => b.path.length - a.path.length)[0]?.path;
+
+const Sidebar = ({ aberta = false, onFechar = () => {}, recolhida = false, onAlternar = () => {} }) => {
   const location = useLocation();
   const { logout, matchedCount, company, profile } = useAppContext();
 
@@ -165,11 +183,15 @@ const Sidebar = ({ aberta = false, onFechar = () => {} }) => {
           {NAV_ITEMS.map((item) => {
             // O aviso da lista de espera agora vive no grupo que a contém.
             const showBadge = itemPaths(item).includes('/lista-de-espera') && matchedCount > 0;
+            // O grupo aberto é sempre o da tela atual: clicar no item leva à
+            // primeira tela dele, então não existe clique que só abre a lista.
+            const aberto = Boolean(item.tabs) && isActive(item);
+            const sub = aberto ? subitemAtivo(item, location.pathname) : null;
             return (
               <li key={item.name}>
                 <Link
                   to={item.path}
-                  className={`sidebar-nav-item${isActive(item) ? ' active' : ''}`}
+                  className={`sidebar-nav-item${isActive(item) ? ' active' : ''}${aberto ? ' aberto' : ''}`}
                   onClick={onFechar}
                   data-tooltip={item.name}
                   data-tour={item.path}
@@ -190,7 +212,26 @@ const Sidebar = ({ aberta = false, onFechar = () => {} }) => {
                     )}
                   </span>
                   <span className="sidebar-label">{item.name}</span>
+                  {item.tabs && <ChevronDown size={14} className="sidebar-seta" />}
                 </Link>
+                {aberto && (
+                  <ul className="sidebar-sub">
+                    {item.tabs.map((t) => (
+                      <li key={t.path}>
+                        <Link
+                          to={t.path}
+                          className={`sidebar-sub-item${t.path === sub ? ' active' : ''}`}
+                          onClick={onFechar}
+                        >
+                          {t.name}
+                          {t.path === '/lista-de-espera' && matchedCount > 0 && (
+                            <span className="sidebar-sub-aviso">{matchedCount}</span>
+                          )}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             );
           })}
@@ -220,6 +261,16 @@ const Sidebar = ({ aberta = false, onFechar = () => {} }) => {
             {isDark ? <Sun size={17} /> : <Moon size={17} />}
           </span>
           <span className="sidebar-label">{isDark ? 'Modo Claro' : 'Modo Escuro'}</span>
+        </button>
+        <button
+          className="sidebar-footer-btn recolher-btn"
+          onClick={onAlternar}
+          data-tooltip={recolhida ? 'Manter menu aberto' : 'Recolher menu'}
+        >
+          <span className="sidebar-nav-icon">
+            {recolhida ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          </span>
+          <span className="sidebar-label">{recolhida ? 'Manter menu aberto' : 'Recolher menu'}</span>
         </button>
         <button
           type="button"
@@ -347,45 +398,6 @@ const AbaConta = () => (
     extras={<DoisFatores />}
   />
 );
-
-// Abas do grupo atual. Fica fora do <Routes> de propósito: assim as telas
-// agrupadas não precisam saber que viraram abas — nenhuma view foi alterada.
-// Casa um caminho com uma aba. Exato, ou prefixo seguido de barra.
-//
-// `startsWith` cru deixou de servir quando as abas passaram a ser ANINHADAS:
-// com `/assistente` e `/assistente/canais` na mesma barra, estar em canais
-// acendia as duas. Prefixo com barra separa as duas coisas, e `/campanhas`
-// continua aceso em `/campanhas/123`, que e o motivo de nao ser so igualdade.
-const casaAba = (pathname, base) =>
-  pathname === base || pathname.startsWith(base + '/');
-
-const PageTabs = () => {
-  const location = useLocation();
-  const grupo = NAV_ITEMS.find(
-    (i) => i.tabs && i.tabs.some((t) => casaAba(location.pathname, t.path)),
-  );
-  if (!grupo) return null;
-
-  // A mais longa entre as que casam. `/assistente` casa com tudo que comeca
-  // por ele; a aba certa e sempre a mais especifica.
-  const ativa = grupo.tabs
-    .filter((t) => casaAba(location.pathname, t.path))
-    .sort((a, b) => b.path.length - a.path.length)[0]?.path;
-
-  return (
-    <div className="page-tabs">
-      {grupo.tabs.map((t) => (
-        <Link
-          key={t.path}
-          to={t.path}
-          className={`page-tab${t.path === ativa ? ' active' : ''}`}
-        >
-          {t.name}
-        </Link>
-      ))}
-    </div>
-  );
-};
 
 // Aviso de conta suspensa. Sem isso o lojista veria o bot mudo sem explicacao e
 // abriria chamado achando que quebrou.
@@ -561,6 +573,17 @@ const TelaBloqueio = ({ motivo, diasVencido }) => {
 const AuthenticatedApp = () => {
   const location = useLocation();
   const [menuAberto, setMenuAberto] = useState(false);
+  // No computador a barra fica aberta, com os nomes e os subitens à vista —
+  // quem é novo não adivinha o que há atrás de um ícone. Quem prefere a tela
+  // mais larga recolhe, e a escolha fica guardada neste navegador.
+  const [menuRecolhido, setMenuRecolhido] = useState(
+    () => localStorage.getItem('amply-menu-recolhido') === '1',
+  );
+  const alternarMenu = () => {
+    const novo = !menuRecolhido;
+    setMenuRecolhido(novo);
+    localStorage.setItem('amply-menu-recolhido', novo ? '1' : '0');
+  };
   const { user, companySettings, refreshCompanySettings } = useAppContext();
   const navigate = useNavigate();
 
@@ -619,8 +642,13 @@ const AuthenticatedApp = () => {
   useEffect(() => { setMenuAberto(false); }, [location.pathname]);
 
   return (
-    <div className="app-container">
-      <Sidebar aberta={menuAberto} onFechar={() => setMenuAberto(false)} />
+    <div className={`app-container${menuRecolhido ? '' : ' menu-fixo'}`}>
+      <Sidebar
+        aberta={menuAberto}
+        onFechar={() => setMenuAberto(false)}
+        recolhida={menuRecolhido}
+        onAlternar={alternarMenu}
+      />
       {menuAberto && (
         <div className="sidebar-backdrop" onClick={() => setMenuAberto(false)} />
       )}
@@ -628,7 +656,6 @@ const AuthenticatedApp = () => {
         <Header onAbrirMenu={() => setMenuAberto(true)} />
         <AvisoTeste />
         <AvisoSuspensao />
-        <PageTabs />
         <Suspense fallback={<PageLoader />}>
           <div key={location.pathname} className="page-transition">
             {trancado ? (

@@ -160,6 +160,74 @@
 .sidebar:hover .sidebar-nav-item[data-tooltip]::after,
 .sidebar:hover .sidebar-footer-btn[data-tooltip]::after { display: none; }
 
+/* ── Subitens (Leads, Lista de Espera…) ──
+   Abrem embaixo do item do grupo, dentro da própria barra. Só existem com a
+   barra aberta: recolhida, ela mostra apenas os ícones. */
+.sidebar-seta {
+  margin-left: auto;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: transform var(--t-fast), opacity 0.16s;
+}
+.sidebar:hover .sidebar-seta { opacity: 0.6; }
+.sidebar-nav-item.aberto .sidebar-seta { transform: rotate(180deg); }
+/* Com o grupo aberto, quem fica marcado é o subitem; o pai só acende o texto. */
+.sidebar-nav-item.active.aberto { background: transparent; }
+.sidebar-nav-item.active.aberto:hover { background: var(--sidebar-hover-bg); }
+
+.sidebar-nav ul.sidebar-sub {
+  display: none;
+  margin: 0 0 6px 21px;
+  padding-left: 11px;
+  border-left: 1px solid rgba(255,255,255,0.1);
+}
+.sidebar:hover .sidebar-nav ul.sidebar-sub { display: flex; }
+.sidebar-sub-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--sidebar-text);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.sidebar-sub-item:hover {
+  background: var(--sidebar-hover-bg);
+  color: var(--sidebar-text-active);
+}
+.sidebar-sub-item.active {
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-text-active);
+}
+.sidebar-sub-aviso {
+  margin-left: auto;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; background: #f59e0b; color: #fff;
+  font-size: 0.62rem; font-weight: 700; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ── Barra fixa aberta (padrão no computador) ──
+   Os nomes e os subitens ficam sempre à vista e o conteúdo cede a largura.
+   O botão "Recolher menu" devolve o modo só-ícones, que abre no hover.
+   Dentro de min-width para não brigar com a gaveta do celular lá embaixo. */
+@media (min-width: 769px) {
+  .app-container.menu-fixo .sidebar { width: var(--sidebar-w-expanded); }
+  .app-container.menu-fixo .sidebar-label { opacity: 1; transform: none; }
+  .app-container.menu-fixo .sidebar-seta { opacity: 0.6; }
+  .app-container.menu-fixo .sidebar-nav ul.sidebar-sub { display: flex; }
+  .app-container.menu-fixo .sidebar-nav-item[data-tooltip]::after,
+  .app-container.menu-fixo .sidebar-footer-btn[data-tooltip]::after { display: none; }
+  .app-container.menu-fixo .main-content {
+    margin-left: calc(var(--sidebar-w-expanded) + var(--sidebar-margin) * 2);
+  }
+}
+
 /* ── Footer buttons (tema + sair) ── */
 .sidebar-footer {
   padding: 0 8px;
@@ -275,46 +343,6 @@
 /* ══════════════════════════════════════════
    VIEW CONTENT
 ══════════════════════════════════════════ */
-/* ══════════════════════════════════════════
-   ABAS DE GRUPO (Veículos, Clientes, Marketing)
-   Alinhadas com o padding lateral do .view-content pra ficarem
-   na mesma coluna do título da página.
-══════════════════════════════════════════ */
-.page-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 0 32px;
-  margin-top: 18px;
-  margin-bottom: -10px;
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.page-tabs::-webkit-scrollbar { display: none; }
-/* A tela de conversas tem altura fixa (inline, calc(100vh - 80px)) para a
-   lista e o chat rolarem por dentro. Com a barra de abas em cima, ela passaria
-   do fim da tela e a página inteira ganharia rolagem. 49px é a barra:
-   18 de margem + 39 da aba + 1 de borda - 10 da margem negativa.
-   !important porque a altura é estilo inline no componente. */
-.page-tabs ~ .page-transition .conv-layout { height: calc(100vh - 80px - 49px) !important; }
-.page-tab {
-  padding: 9px 16px;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-  text-decoration: none;
-  white-space: nowrap;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  transition: color 0.15s, border-color 0.15s;
-}
-.page-tab:hover { color: var(--text-primary); }
-.page-tab.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-  font-weight: 600;
-}
-
 .view-content {
   padding: 28px 32px;
   max-width: 1400px;
@@ -952,6 +980,10 @@
   }
   .sidebar.aberta { transform: translateX(0); }
   .sidebar .sidebar-label { opacity: 1; width: auto; }
+  .sidebar .sidebar-seta { opacity: 0.6; }
+  .sidebar .sidebar-nav ul.sidebar-sub { display: flex; }
+  /* Recolher não faz sentido numa gaveta que já abre e fecha inteira. */
+  .sidebar .recolher-btn { display: none; }
   .menu-toggle { display: flex; }
 
   /* Conversas: dois paineis nao cabem num celular. Mostra a lista, e quando
