@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 import { resolveWhatsAppToken } from '../_shared/whatsapp.ts';
 
 const GRAPH = 'https://graph.facebook.com/v25.0';
@@ -117,6 +118,8 @@ serve(async (req) => {
     if (authErr || !user) {
       return new Response('Unauthorized', { status: 401, headers: corsHeaders });
     }
+    const semMfa = await exigeMfa(req, user.id, corsHeaders);
+    if (semMfa) return semMfa;
 
     const body = await req.json() as { photo_url?: string; about?: string };
     const { photo_url, about } = body;

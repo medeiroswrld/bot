@@ -6,6 +6,7 @@
 // abrir buraco no RLS de várias tabelas, esta função confere quem chama e usa
 // service_role só aqui dentro.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -32,6 +33,8 @@ Deno.serve(async (req) => {
   });
   const { data: { user }, error: userErr } = await userClient.auth.getUser();
   if (userErr || !user) return json({ error: 'Não autenticado' }, 401);
+  const semMfa = await exigeMfa(req, user.id, CORS);
+  if (semMfa) return semMfa;
 
   // Administradores em secret, não no código: trocar quem tem acesso não
   // deveria exigir deploy.

@@ -8,6 +8,7 @@
 // só quando o lojista já está olhando. Esta é a que chega com o app fechado.
 import webpush from 'npm:web-push@3.6.7';
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -59,6 +60,8 @@ Deno.serve(async (req) => {
         console.error('[send-push] RECUSADO: token não é de usuário nem a chave de serviço');
         return json({ error: 'Não autenticado' }, 401);
       }
+      const semMfa = await exigeMfa(req, user.id, CORS);
+      if (semMfa) return semMfa;
       user_id = user.id;
     }
 

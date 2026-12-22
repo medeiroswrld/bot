@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 // Consulta de veículo por placa, pra preencher o cadastro sozinho.
 //
@@ -276,6 +277,8 @@ serve(async (req) => {
       console.warn('[placa] JWT recusado', authErr?.message);
       return json({ error: 'Não autenticado' }, 401);
     }
+    const semMfa = await exigeMfa(req, user.id, corsHeaders);
+    if (semMfa) return semMfa;
 
     const { placa: placaBruta } = await req.json();
     const placa = normalizarPlaca(placaBruta);

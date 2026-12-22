@@ -23,6 +23,8 @@
 // segredo esquecido derruba o job (e o log diz por quê), em vez de deixar a
 // porta aberta sem ninguém notar.
 
+import { situacaoMfa } from './exigeMfa.ts';
+
 function tokenDoPedido(req: Request): string {
   return (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
 }
@@ -66,7 +68,15 @@ export async function usuarioDoPedido(req: Request): Promise<UsuarioLogado | nul
     });
     if (!r.ok) return null;
     const u = await r.json();
-    return u?.id ? { id: String(u.id), email: String(u.email ?? '') } : null;
+    if (!u?.id) return null;
+    // Senha sozinha (aal1) não vale pra quem ligou a verificação em duas
+    // etapas — ver exigeMfa.ts. Devolver null faz quem chama responder 401.
+    const mfa = await situacaoMfa(token, String(u.id));
+    if (mfa !== 'ok') {
+      console.warn(`[autorizacao] RECUSADO: 2FA ${mfa} para ${u.id}`);
+      return null;
+    }
+    return { id: String(u.id), email: String(u.email ?? '') };
   } catch {
     return null;
   }

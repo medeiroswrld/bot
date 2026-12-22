@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 // Grava/remove o token do WhatsApp do tenant, CIFRADO no Vault (via RPC
 // set_whatsapp_token). Autenticada por JWT: o user_id vem SEMPRE do token de
@@ -29,6 +30,8 @@ serve(async (req) => {
   });
   const { data: { user }, error: userErr } = await userClient.auth.getUser();
   if (userErr || !user) return json({ error: 'Não autenticado' }, 401);
+  const semMfa = await exigeMfa(req, user.id, CORS);
+  if (semMfa) return semMfa;
 
   // 3. Body: token pra setar OU remove:true pra limpar
   let body: { token?: string; remove?: boolean };

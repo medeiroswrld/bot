@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 // Embedded Signup — recebe o resultado do fluxo da Meta e conecta o WhatsApp
 // do lojista ao tenant dele.
@@ -45,6 +46,8 @@ serve(async (req) => {
     const { data: { user }, error: userErr } =
       await userClient.auth.getUser(authHeader.replace('Bearer ', ''));
     if (userErr || !user) return json({ error: 'Não autenticado' }, 401);
+    const semMfa = await exigeMfa(req, user.id, corsHeaders);
+    if (semMfa) return semMfa;
 
     // 2. Body vindo do Embedded Signup
     let body: { code?: string; waba_id?: string; phone_number_id?: string; pin?: string; desconectar?: boolean };

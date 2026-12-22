@@ -3,7 +3,7 @@ import { Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, CarFront, Users, Calendar, Settings,
   Bell, LogOut, Loader2, MessageCircle, Bot,
-  Sun, Moon, Megaphone, Menu, LifeBuoy, Wallet, CreditCard,
+  Sun, Moon, Megaphone, Menu, LifeBuoy, Wallet, CreditCard, AlertCircle,
 } from 'lucide-react';
 import './App.css';
 
@@ -683,10 +683,36 @@ const LoadingScreen = () => (
   </div>
 );
 
+// A checagem do 2FA falhou as três tentativas. Não libera e não tranca: mostra
+// o que houve e deixa tentar de novo ou sair.
+const FalhaVerificacao = ({ onTentar, onSair }) => (
+  <div className="login-layout" style={{ justifyContent: 'center', alignItems: 'center', background: 'var(--bg-app)' }}>
+    <div className="card" style={{ width: '100%', maxWidth: 380, padding: '2rem', textAlign: 'center' }}>
+      <AlertCircle size={40} style={{ color: '#dc2626' }} />
+      <h2 style={{ margin: '0.75rem 0 0.25rem' }}>Não consegui confirmar a verificação</h2>
+      <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
+        Não deu para checar se a sua conta usa verificação em duas etapas. Confira a
+        internet e tente de novo.
+      </p>
+      <button className="btn-primary" onClick={onTentar} style={{ width: '100%', marginTop: '1rem' }}>
+        Tentar de novo
+      </button>
+      <button onClick={onSair}
+        style={{ width: '100%', marginTop: '1rem', background: 'none', border: 'none', cursor: 'pointer',
+                 color: 'var(--color-text-muted)', fontSize: '0.82rem', display: 'flex',
+                 justifyContent: 'center', alignItems: 'center', gap: 6 }}>
+        <LogOut size={14} /> Sair e usar outra conta
+      </button>
+    </div>
+  </div>
+);
+
 // ─── Root ─────────────────────────────────────────────────────────────────────
 
 const AppContent = () => {
-  const { isAuthenticated, isLoading, precisaNovaSenha, companySettings } = useAppContext();
+  const {
+    isAuthenticated, isLoading, precisaNovaSenha, companySettings, recarregarDados, logout,
+  } = useAppContext();
 
   // Portao do segundo fator.
   //
@@ -698,18 +724,33 @@ const AppContent = () => {
   // 'verificando' e o estado inicial de proposito. Assumir 'liberado' mostraria
   // o CRM por um instante antes de trocar pela tela do codigo — vazamento curto,
   // mas vazamento.
+  //
+  // A tela e so metade da trava: o banco e as edge functions tambem recusam
+  // sessao aal1 de quem tem fator (migration 136, _shared/exigeMfa.ts). Este
+  // portao existe para pedir o codigo; quem segura os dados e o servidor.
   const [etapa, setEtapa] = useState('verificando');
+  const [tentativa, setTentativa] = useState(0);
 
   useEffect(() => {
     if (!isAuthenticated) { setEtapa('verificando'); return; }
     let vivo = true;
     precisaDesafio()
       .then((precisa) => { if (vivo) setEtapa(precisa ? 'desafio' : 'liberado'); })
-      // Falha aqui nao pode trancar ninguem do lado de fora: quem nao tem fator
-      // cadastrado (a maioria) passaria a nao conseguir entrar por um erro de rede.
-      .catch(() => { if (vivo) setEtapa('liberado'); });
+      // `precisaDesafio` ja tentou 3 vezes. Falhou mesmo assim: NAO libera.
+      // Liberar aqui fazia de um erro de rede um atalho por cima do codigo.
+      // A tela de erro tem "Tentar de novo", entao ninguem fica trancado.
+      .catch(() => { if (vivo) setEtapa('erro'); });
     return () => { vivo = false; };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, tentativa]);
+
+  const tentarDeNovo = () => { setEtapa('verificando'); setTentativa((n) => n + 1); };
+
+  // O codigo conferiu: a sessao virou aal2. Tudo que o login carregou antes
+  // veio vazio (o banco nao entrega em aal1), entao recarrega ANTES de abrir.
+  const aoConfirmar = async () => {
+    await recarregarDados();
+    setEtapa('liberado');
+  };
 
   if (isLoading) return <LoadingScreen />;
   if (!isAuthenticated) {
@@ -749,10 +790,11 @@ const AppContent = () => {
   }
 
   if (etapa === 'verificando') return <LoadingScreen />;
+  if (etapa === 'erro') return <FalhaVerificacao onTentar={tentarDeNovo} onSair={logout} />;
   if (etapa === 'desafio') {
     return (
       <Suspense fallback={<LoadingScreen />}>
-        <DesafioMFA onConfirmado={() => setEtapa('liberado')} />
+        <DesafioMFA onConfirmado={aoConfirmar} />
       </Suspense>
     );
   }

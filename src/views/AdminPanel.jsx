@@ -4,6 +4,7 @@ import {
   CheckCircle2, Clock, Lock, Mail,
 } from 'lucide-react';
 import { supabaseAdmin } from '../lib/supabaseAdmin.js';
+import { precisaDesafio, responderDesafio } from '../lib/doisFatores.js';
 
 // Painel do dono do sistema. App à parte: não passa pelo AppProvider nem pelo
 // shell do CRM, e tem sessão própria (ver supabaseAdmin.js).
@@ -1058,9 +1059,77 @@ const Painel = ({ onSair }) => {
   );
 };
 
+// ─── Segundo fator do administrador ──────────────────────────────────────────
+//
+// A admin-metrics recusa sessão aal1 de conta com aplicativo autenticador
+// (_shared/exigeMfa.ts). Sem esta tela, o administrador que ligasse o 2FA na
+// própria conta ficaria trancado do lado de fora do painel — a sessão daqui é
+// separada da do CRM, então o código digitado lá não vale aqui.
+const CartaoAdmin = ({ children, onSubmit }) => (
+  <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0b0b0f', padding: 20 }}>
+    <form onSubmit={onSubmit} style={{ width: '100%', maxWidth: 380, background: '#15151c', border: '1px solid #26262f', borderRadius: 16, padding: 28 }}>
+      {children}
+    </form>
+  </div>
+);
+
+const botaoAdmin = { width: '100%', padding: '11px', borderRadius: 9, border: 'none', background: '#4f46e5', color: '#fff', fontSize: '0.92rem', fontWeight: 600, cursor: 'pointer' };
+const sairAdmin  = { width: '100%', marginTop: 12, background: 'none', border: 'none', color: '#8b8b96', fontSize: '0.8rem', cursor: 'pointer' };
+
+const DesafioAdmin = ({ onConfirmado, onSair }) => {
+  const [codigo, setCodigo] = useState('');
+  const [erro, setErro]     = useState('');
+  const [indo, setIndo]     = useState(false);
+
+  const enviar = async (e) => {
+    e.preventDefault();
+    const limpo = codigo.replace(/\D/g, '');
+    if (limpo.length !== 6) { setErro('O código tem 6 dígitos.'); return; }
+    setIndo(true); setErro('');
+    try {
+      await responderDesafio(limpo, supabaseAdmin);
+      onConfirmado();
+    } catch {
+      setErro('Código inválido ou vencido. Ele troca a cada 30 segundos.');
+      setCodigo('');
+      setIndo(false);
+    }
+  };
+
+  return (
+    <CartaoAdmin onSubmit={enviar}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+        <ShieldCheck size={24} style={{ color: '#818cf8' }} />
+        <h1 style={{ margin: 0, fontSize: '1.15rem', color: '#f4f4f5' }}>Verificação em duas etapas</h1>
+      </div>
+      <p style={{ margin: '0 0 22px', fontSize: '0.8rem', color: '#8b8b96' }}>
+        Digite o código de 6 dígitos do seu aplicativo autenticador.
+      </p>
+      <input value={codigo} onChange={(e) => setCodigo(e.target.value)} inputMode="numeric"
+        autoComplete="one-time-code" autoFocus maxLength={7} placeholder="000000"
+        style={{ width: '100%', textAlign: 'center', fontSize: '1.5rem', letterSpacing: '0.4rem', padding: '10px', marginBottom: 14,
+                 fontFamily: 'monospace', borderRadius: 9, border: '1px solid #2c2c36', background: '#0f0f14', color: '#f4f4f5' }} />
+      {erro && (
+        <div style={{ display: 'flex', gap: 7, alignItems: 'center', padding: '9px 12px', borderRadius: 8, background: '#2a1215', color: '#fca5a5', fontSize: '0.82rem', marginBottom: 14 }}>
+          <AlertCircle size={15} /> {erro}
+        </div>
+      )}
+      <button type="submit" disabled={indo} style={{ ...botaoAdmin, cursor: indo ? 'wait' : 'pointer' }}>
+        {indo ? 'Verificando...' : 'Entrar'}
+      </button>
+      <button type="button" onClick={onSair} style={sairAdmin}>Sair</button>
+    </CartaoAdmin>
+  );
+};
+
 // ─── Raiz do painel ───────────────────────────────────────────────────────────
 const AdminPanel = () => {
   const [sessao, setSessao] = useState(undefined); // undefined = ainda verificando
+  // 'verificando' | 'desafio' | 'liberado' | 'erro' — mesmo portão do CRM (App.jsx).
+  // A resposta guarda DE QUEM ela é: trocar de conta (ou sair) invalida a
+  // anterior sozinho, sem depender de alguém lembrar de zerar o estado.
+  const [checagem, setChecagem] = useState({ de: null, etapa: 'verificando' });
+  const [tentativa, setTentativa] = useState(0);
 
   useEffect(() => {
     supabaseAdmin.auth.getSession().then(({ data }) => setSessao(data.session ?? null));
@@ -1068,17 +1137,53 @@ const AdminPanel = () => {
     return () => sub?.subscription?.unsubscribe();
   }, []);
 
-  if (sessao === undefined) {
-    return (
-      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0b0b0f' }}>
-        <Loader2 size={26} style={{ color: '#818cf8' }} />
-      </div>
-    );
-  }
+  // Depende de QUEM está logado, não do objeto da sessão: a renovação do token
+  // troca o objeto a cada hora e não deve refazer a pergunta.
+  const logado = sessao?.user?.id ?? null;
+  useEffect(() => {
+    if (!logado) return;
+    let vivo = true;
+    precisaDesafio(supabaseAdmin)
+      .then((precisa) => { if (vivo) setChecagem({ de: logado, etapa: precisa ? 'desafio' : 'liberado' }); })
+      .catch(() => { if (vivo) setChecagem({ de: logado, etapa: 'erro' }); });
+    return () => { vivo = false; };
+  }, [logado, tentativa]);
+
+  const etapa = checagem.de === logado ? checagem.etapa : 'verificando';
+  const tentarDeNovo = () => { setChecagem({ de: null, etapa: 'verificando' }); setTentativa((n) => n + 1); };
+  const sair = () => supabaseAdmin.auth.signOut();
+
+  const carregando = (
+    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0b0b0f' }}>
+      <Loader2 size={26} style={{ color: '#818cf8' }} />
+    </div>
+  );
+
+  if (sessao === undefined) return carregando;
 
   if (!sessao) return <LoginAdmin onEntrou={() => { /* onAuthStateChange atualiza */ }} />;
 
-  return <Painel onSair={() => supabaseAdmin.auth.signOut()} />;
+  if (etapa === 'verificando') return carregando;
+  if (etapa === 'desafio') {
+    return <DesafioAdmin onConfirmado={() => setChecagem({ de: logado, etapa: 'liberado' })} onSair={sair} />;
+  }
+  if (etapa === 'erro') {
+    return (
+      <CartaoAdmin onSubmit={(e) => { e.preventDefault(); tentarDeNovo(); }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+          <AlertCircle size={24} style={{ color: '#fca5a5' }} />
+          <h1 style={{ margin: 0, fontSize: '1.15rem', color: '#f4f4f5' }}>Não consegui confirmar a verificação</h1>
+        </div>
+        <p style={{ margin: '0 0 22px', fontSize: '0.8rem', color: '#8b8b96' }}>
+          Não deu para checar a verificação em duas etapas desta conta. Confira a internet e tente de novo.
+        </p>
+        <button type="submit" style={botaoAdmin}>Tentar de novo</button>
+        <button type="button" onClick={sair} style={sairAdmin}>Sair</button>
+      </CartaoAdmin>
+    );
+  }
+
+  return <Painel onSair={sair} />;
 };
 
 export default AdminPanel;
