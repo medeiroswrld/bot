@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { RefreshCw, Clock, AlertTriangle, Trophy, Info } from 'lucide-react';
+import { RefreshCw, Clock, AlertTriangle, Trophy, Info, ChevronLeft } from 'lucide-react';
 import { useAppContext } from '../context/AppContext.jsx';
-import { supabase } from '../lib/supabase.js';
 import {
-  MINIMO_PARA_RANQUEAR, SEM_NOME, fmtMin, montarRanking, resumirEsperas, estaEsperando,
+  MINIMO_PARA_RANQUEAR, SEM_NOME, corDoTempo, fmtMin, montarRanking, resumirEsperas, estaEsperando,
 } from '../lib/tempoResposta.js';
+import { PERIODOS, useEsperasDaEquipe } from '../lib/useEsperasDaEquipe.js';
 
 // Quanto tempo a equipe leva para responder quem o assistente passou adiante.
 //
@@ -22,26 +22,6 @@ import {
 //   * Só o horário de funcionamento conta. Mensagem das 22h respondida às
 //     9h05 foi respondida em 5 minutos.
 
-const PERIODOS = [
-  { id: 'hoje', rotulo: 'Hoje' },
-  { id: '7', rotulo: '7 dias' },
-  { id: '30', rotulo: '30 dias' },
-];
-
-const inicioDoPeriodo = (id) => {
-  const d = new Date();
-  if (id === 'hoje') { d.setHours(0, 0, 0, 0); return d; }
-  d.setDate(d.getDate() - Number(id));
-  return d;
-};
-
-const corDoTempo = (m) => {
-  if (m == null) return 'var(--text-secondary)';
-  if (m <= 5) return '#059669';
-  if (m <= 15) return '#d97706';
-  return '#dc2626';
-};
-
 const Numero = ({ rotulo, valor, cor, dica, icone }) => (
   <div className="card" style={{ padding: '12px 14px', minWidth: 130, flex: '1 1 130px' }} title={dica}>
     <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -55,51 +35,8 @@ const th = { padding: '10px 12px', fontWeight: 600, textAlign: 'left', color: 'v
 const td = { padding: '10px 12px', borderBottom: '1px solid var(--border)', fontVariantNumeric: 'tabular-nums' };
 
 const TempoResposta = () => {
-  const { user, companySettings } = useAppContext();
-  const [periodo, setPeriodo] = useState('7');
-  const [esperas, setEsperas] = useState(null);
-  const [erro, setErro] = useState(null);
-  const [carregando, setCarregando] = useState(false);
-  // Trocar este número pede uma nova leitura (botão, "tentar de novo", relógio).
-  const [leitura, setLeitura] = useState(0);
-
-  // A leitura mora no efeito, e o estado só muda DEPOIS da resposta: assim
-  // período trocado no meio de uma leitura não deixa a resposta velha
-  // sobrescrever a nova (`vivo`).
-  useEffect(() => {
-    if (!user?.id) return undefined;
-    let vivo = true;
-    (async () => {
-      const { data, error } = await supabase.rpc('esperas_da_equipe', {
-        p_desde: inicioDoPeriodo(periodo).toISOString(),
-      });
-      if (!vivo) return;
-      setCarregando(false);
-      if (error) {
-        // PGRST202: a função não existe — a migration 133 ainda não rodou.
-        setErro(error.code === 'PGRST202'
-          ? 'A medição ainda não foi ativada neste banco. Falta rodar a atualização 133.'
-          : 'Não foi possível carregar os tempos agora.');
-        return;
-      }
-      setErro(null);
-      setEsperas(data ?? []);
-    })();
-    return () => { vivo = false; };
-  }, [user?.id, periodo, leitura]);
-
-  // "Esperando agora" envelhece sozinho: lê de novo a cada minuto.
-  useEffect(() => {
-    const t = setInterval(() => setLeitura((n) => n + 1), 60_000);
-    return () => clearInterval(t);
-  }, []);
-
-  const recarregar = () => { setCarregando(true); setLeitura((n) => n + 1); };
-  const escolherPeriodo = (id) => {
-    if (id === periodo) return;
-    setCarregando(true);
-    setPeriodo(id);
-  };
+  const { companySettings } = useAppContext();
+  const { periodo, escolherPeriodo, esperas, erro, carregando, recarregar } = useEsperasDaEquipe('7');
 
   const time = companySettings?.team_members;
   const ranking = useMemo(
@@ -122,6 +59,9 @@ const TempoResposta = () => {
     <div className="view-content">
       <header className="view-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div>
+          <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+            <ChevronLeft size={14} /> Início
+          </Link>
           <h1>Tempo de resposta da equipe</h1>
           <p>Quanto cada vendedor leva para responder o cliente depois que a conversa sai do assistente.</p>
         </div>

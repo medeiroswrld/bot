@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Routes, Route, Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, CarFront, Users, Calendar, Settings,
   Bell, LogOut, Loader2, MessageCircle, Bot,
@@ -57,7 +57,8 @@ const RetornoInstagram = lazy(() =>
 // `path` é pra onde o item leva; `tabs` (quando existe) é o que aparece no topo
 // da página. De 11 itens pra 8 — e a barra deixa de estourar a altura da tela.
 const NAV_ITEMS = [
-  { name: 'Início',    icon: <LayoutDashboard size={18} />, path: '/' },
+  // `cobre`: páginas que abrem a partir do Início e mantêm o item aceso.
+  { name: 'Início',    icon: <LayoutDashboard size={18} />, path: '/', cobre: ['/', '/tempo-de-resposta'] },
   {
     name: 'Veículos',  icon: <CarFront size={18} />,        path: '/estoque',
     tabs: [
@@ -76,12 +77,7 @@ const NAV_ITEMS = [
   { name: 'Financeiro', icon: <Wallet size={18} />,         path: '/financeiro' },
   { name: 'Agenda',    icon: <Calendar size={18} />,        path: '/agenda' },
   {
-    name: 'Conversas', icon: <MessageCircle size={18} />,   path: '/conversas',
-    tabs: [
-      { name: 'Conversas',         path: '/conversas' },
-      { name: 'Tempo de resposta', path: '/conversas/tempo-de-resposta' },
-    ],
-  },
+    name: 'Conversas', icon: <MessageCircle size={18} />,   path: '/conversas' },
   {
     name: 'Marketing', icon: <Megaphone size={18} />,       path: '/campanhas',
     tabs: [
@@ -122,7 +118,7 @@ const NAV_ITEMS = [
 ];
 
 // Todos os caminhos que um item cobre (o próprio + os das abas).
-const itemPaths = (item) => (item.tabs ? item.tabs.map((t) => t.path) : [item.path]);
+const itemPaths = (item) => item.cobre ?? (item.tabs ? item.tabs.map((t) => t.path) : [item.path]);
 
 const Sidebar = ({ aberta = false, onFechar = () => {} }) => {
   const location = useLocation();
@@ -647,7 +643,9 @@ const AuthenticatedApp = () => {
               <Route path="/leads"         element={<Leads />} />
               <Route path="/agenda"        element={<Agenda />} />
               <Route path="/conversas"     element={<Conversations />} />
-              <Route path="/conversas/tempo-de-resposta" element={<TempoResposta />} />
+              <Route path="/tempo-de-resposta" element={<TempoResposta />} />
+              {/* Endereço antigo, de quando a página era uma aba de Conversas. */}
+              <Route path="/conversas/tempo-de-resposta" element={<Navigate to="/tempo-de-resposta" replace />} />
               <Route path="/lista-de-espera" element={<WaitingList />} />
               <Route path="/financiamento"   element={<Financiamento />} />
               <Route path="/templates"     element={<Templates />} />

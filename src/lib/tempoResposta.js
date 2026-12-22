@@ -30,6 +30,14 @@ export const fmtMin = (m) => {
   return r ? `${h}h ${r}min` : `${h}h`;
 };
 
+// Verde até 5 min, amarelo até 15, vermelho dali em diante.
+export const corDoTempo = (m) => {
+  if (m == null) return 'var(--text-secondary)';
+  if (m <= 5) return '#059669';
+  if (m <= 15) return '#d97706';
+  return '#dc2626';
+};
+
 export const mediana = (lista) => {
   if (!lista.length) return null;
   const o = [...lista].sort((a, b) => a - b);

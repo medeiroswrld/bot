@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useAppContext, getTodayStr } from '../context/AppContext.jsx';
 import PrimeirosPassos from './PrimeirosPassos.jsx';
+import TempoRespostaResumo from './TempoRespostaResumo.jsx';
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
 
@@ -361,6 +362,10 @@ const Dashboard = () => {
                 <MetricCard icon={<CarFront size={22} />}      label="Veículos disponíveis" value={availableCars}                              color="#10b981" bg="#ecfdf5" />
                 <MetricCard icon={<Users size={22} />}         label="Total de leads"       value={leads.length}                               color="#64748b" bg="#f1f5f9" />
             </div>
+
+            {/* Veio do menu Conversas: é número de gestão da loja, não uma
+                aba de conversa. O ranking completo abre pelo "Ver ranking". */}
+            <TempoRespostaResumo />
 
             {/* ── Gráficos interativos ─────────────────────────────────────── */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1.5rem' }}>
