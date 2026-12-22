@@ -7,6 +7,7 @@ import {
 import { useAppContext, getTodayStr } from '../context/AppContext.jsx';
 import PrimeirosPassos from './PrimeirosPassos.jsx';
 import TempoRespostaResumo from './TempoRespostaResumo.jsx';
+import { GraficoDeLinha, BarrasDoFunil } from './Graficos.jsx';
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
 
@@ -29,8 +30,6 @@ const MetricCard = ({ icon, label, value, color, bg }) => (
     </div>
 );
 
-// ─── Area Chart ───────────────────────────────────────────────────────────────
-
 // ─── useCountUp ───────────────────────────────────────────────────────────────
 
 const useCountUp = (target, duration = 900) => {
@@ -51,194 +50,27 @@ const useCountUp = (target, duration = 900) => {
     return count;
 };
 
-const AreaChart = ({ points, labels, color = '#6366f1', formatValue }) => {
-    const [hoverIdx, setHoverIdx] = useState(null);
-    const H = 88, W = 100;
-    const padTop = 14, padBottom = 6;
-    const maxVal = Math.max(...points, 1);
-
-    const coords = points.map((v, i) => ({
-        x: points.length === 1 ? W / 2 : (i / (points.length - 1)) * W,
-        y: H - padBottom - (v / maxVal) * (H - padTop - padBottom),
-        v,
-    }));
-
-    const linePath = coords.map((c, i) => {
-        if (i === 0) return `M${c.x.toFixed(2)},${c.y.toFixed(2)}`;
-        const prev = coords[i - 1];
-        const dx = (c.x - prev.x) * 0.42;
-        return `C${(prev.x + dx).toFixed(2)},${prev.y.toFixed(2)} ${(c.x - dx).toFixed(2)},${c.y.toFixed(2)} ${c.x.toFixed(2)},${c.y.toFixed(2)}`;
-    }).join(' ');
-
-    const last = coords[coords.length - 1];
-    const first = coords[0];
-    const areaPath = `${linePath} L${last.x},${H} L${first.x},${H} Z`;
-    const gId = `ac-${color.replace(/[^a-z0-9]/gi, '')}`;
-
-    return (
-        <div style={{ position: 'relative', userSelect: 'none' }}>
-            <svg
-                viewBox={`0 0 ${W} ${H}`}
-                preserveAspectRatio="none"
-                style={{ width: '100%', height: 108, display: 'block', overflow: 'visible' }}
-            >
-                <defs>
-                    <linearGradient id={gId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={color} stopOpacity="0.38" />
-                        <stop offset="100%" stopColor={color} stopOpacity="0.01" />
-                    </linearGradient>
-                </defs>
-
-                {/* Grid horizontal lines */}
-                {[0.25, 0.5, 0.75].map((f) => {
-                    const y = padTop + (1 - f) * (H - padTop - padBottom);
-                    return (
-                        <line
-                            key={f}
-                            x1="0" y1={y.toFixed(1)}
-                            x2={W} y2={y.toFixed(1)}
-                            stroke="currentColor"
-                            strokeOpacity="0.07"
-                            strokeWidth="0.6"
-                        />
-                    );
-                })}
-
-                <path d={areaPath} fill={`url(#${gId})`} />
-                <path d={linePath} fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" />
-
-                {/* Hover zones + indicators */}
-                {coords.map((c, i) => {
-                    const prevMid = i === 0 ? 0 : (coords[i - 1].x + c.x) / 2;
-                    const nextMid = i === coords.length - 1 ? W : (c.x + coords[i + 1].x) / 2;
-                    const isHov = hoverIdx === i;
-                    return (
-                        <g key={i}>
-                            <rect
-                                x={prevMid} y={0}
-                                width={nextMid - prevMid} height={H}
-                                fill="transparent"
-                                onMouseEnter={() => setHoverIdx(i)}
-                                onMouseLeave={() => setHoverIdx(null)}
-                                style={{ cursor: 'crosshair' }}
-                            />
-                            {isHov && (
-                                <>
-                                    <line
-                                        x1={c.x.toFixed(2)} y1={padTop / 2}
-                                        x2={c.x.toFixed(2)} y2={H}
-                                        stroke={color} strokeWidth="0.7"
-                                        strokeDasharray="2.5,2" opacity="0.5"
-                                    />
-                                    <circle cx={c.x} cy={c.y} r="4" fill="white" />
-                                    <circle cx={c.x} cy={c.y} r="2.6" fill={color} />
-                                </>
-                            )}
-                        </g>
-                    );
-                })}
-            </svg>
-
-            {/* Tooltip */}
-            {hoverIdx !== null && (
-                <div style={{
-                    position: 'absolute',
-                    left: `${(coords[hoverIdx].x / W) * 100}%`,
-                    top: 0,
-                    transform: 'translate(-50%, 0)',
-                    background: 'var(--bg-card)',
-                    border: `1px solid ${color}50`,
-                    borderRadius: 7,
-                    padding: '3px 10px',
-                    fontSize: '0.73rem',
-                    fontWeight: 700,
-                    color: 'var(--text-primary)',
-                    pointerEvents: 'none',
-                    whiteSpace: 'nowrap',
-                    boxShadow: '0 4px 16px rgba(0,0,0,0.14)',
-                    zIndex: 10,
-                }}>
-                    <span style={{ color }}>{formatValue ? formatValue(points[hoverIdx]) : points[hoverIdx]}</span>
-                    <span style={{ color: 'var(--text-secondary)', fontWeight: 400, marginLeft: 5 }}>
-                        {labels[hoverIdx]}
-                    </span>
+// Topo de um cartão de gráfico: o que é, à esquerda; os números do período, à
+// direita. Os números usam a cor de texto — a cor da série fica no traço.
+const CabecalhoGrafico = ({ titulo, sub, numeros = [] }) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, marginBottom: '1rem' }}>
+        <div>
+            <h2 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)' }}>{titulo}</h2>
+            <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{sub}</p>
+        </div>
+        <div style={{ display: 'flex', gap: '1.5rem' }}>
+            {numeros.map((n) => (
+                <div key={n.legenda} style={{ textAlign: 'right' }}>
+                    <span style={{ fontSize: '1.6rem', fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1 }}>{n.valor}</span>
+                    <p style={{ margin: '2px 0 0', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{n.legenda}</p>
                 </div>
-            )}
-
-            {/* X-axis labels — posicionados no mesmo % x dos pontos SVG */}
-            <div style={{ position: 'relative', height: 18, marginTop: 6 }}>
-                {labels.map((l, i) => (
-                    <span key={i} style={{
-                        position: 'absolute',
-                        left: `${(i / (labels.length - 1)) * 100}%`,
-                        transform: 'translateX(-50%)',
-                        fontSize: '0.62rem',
-                        color: hoverIdx === i ? color : 'var(--text-secondary)',
-                        fontWeight: hoverIdx === i ? 700 : 400,
-                        transition: 'color 0.12s',
-                        whiteSpace: 'nowrap',
-                    }}>
-                        {l}
-                    </span>
-                ))}
-            </div>
+            ))}
         </div>
-    );
-};
+    </div>
+);
 
-// ─── Bar Chart ────────────────────────────────────────────────────────────────
-
-const BarChart = ({ items }) => {
-    const [hoverIdx, setHoverIdx] = useState(null);
-    const maxCount = Math.max(...items.map(s => s.count), 1);
-
-    return (
-        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 136, paddingTop: 20 }}>
-            {items.map((item, i) => {
-                const pct = (item.count / maxCount) * 100;
-                const isHov = hoverIdx === i;
-                return (
-                    <div
-                        key={item.key}
-                        style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, cursor: 'default' }}
-                        onMouseEnter={() => setHoverIdx(i)}
-                        onMouseLeave={() => setHoverIdx(null)}
-                    >
-                        {/* Count label */}
-                        <span style={{
-                            fontSize: '0.75rem', fontWeight: 700,
-                            color: isHov ? item.color : 'transparent',
-                            transition: 'color 0.14s',
-                            height: 18, lineHeight: '18px',
-                        }}>
-                            {item.count}
-                        </span>
-                        {/* Bar */}
-                        <div style={{
-                            width: '100%',
-                            height: `${Math.max(pct, 4)}%`,
-                            maxHeight: 78,
-                            background: `linear-gradient(to top, ${item.color}aa, ${item.color})`,
-                            borderRadius: '5px 5px 2px 2px',
-                            opacity: hoverIdx === null || isHov ? 1 : 0.38,
-                            transition: 'opacity 0.15s',
-                            boxShadow: isHov ? `0 -3px 14px ${item.color}44` : 'none',
-                        }} />
-                        {/* Label */}
-                        <span style={{
-                            fontSize: '0.59rem',
-                            color: isHov ? item.color : 'var(--text-secondary)',
-                            textAlign: 'center', lineHeight: 1.25,
-                            transition: 'color 0.14s',
-                        }}>
-                            {item.label.split(' ')[0]}
-                        </span>
-                    </div>
-                );
-            })}
-        </div>
-    );
-};
+// Eixo em reais sem centavos e abreviado: "R$ 150 mil" cabe; "R$ 150.000,00" não.
+const fmtEixoBRL = (v) => (v === 0 ? '0' : new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(v));
 
 // ─── Dashboard ────────────────────────────────────────────────────────────────
 
@@ -296,39 +128,54 @@ const Dashboard = () => {
     }));
 
     // ── Dados dos gráficos ────────────────────────────────────────────────────
+    const [periodo, setPeriodo] = useState(7);
 
-    const last7Days = Array.from({ length: 7 }, (_, i) => {
+    const dias = Array.from({ length: periodo }, (_, i) => {
         const d = new Date();
-        d.setDate(d.getDate() - (6 - i));
+        d.setDate(d.getDate() - (periodo - 1 - i));
+        const hoje = i === periodo - 1;
         return {
-            date:  d.toISOString().substring(0, 10),
-            label: i === 6 ? 'Hoje' : DAY_NAMES[d.getDay()],
+            date: d.toISOString().substring(0, 10),
+            // Semana cabe com o nome do dia; num mês, só a data distingue.
+            rotulo: hoje ? 'Hoje' : periodo === 7
+                ? DAY_NAMES[d.getDay()]
+                : d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
+            titulo: d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }),
         };
     });
 
-    const leadsPerDay  = last7Days.map(({ date }) => leads.filter(l => (l.date ?? '').substring(0, 10) === date).length);
-    const totalLeads7d = leadsPerDay.reduce((a, b) => a + b, 0);
-    const dayLabels    = last7Days.map(d => d.label);
+    // Conta uma vez por dia em vez de varrer a lista inteira para cada dia:
+    // com milhares de leads e 30 dias, a diferença aparece.
+    const leadsNoDia = new Map();
+    for (const l of leads) {
+        const k = (l.date ?? '').substring(0, 10);
+        leadsNoDia.set(k, (leadsNoDia.get(k) ?? 0) + 1);
+    }
+    const receitaNoDia = new Map();
+    const vendasNoDia = new Map();
+    for (const c of soldCars) {
+        const k = (c.sold_at ?? '').substring(0, 10);
+        receitaNoDia.set(k, (receitaNoDia.get(k) ?? 0) + (Number(c.sold_price) || 0));
+        vendasNoDia.set(k, (vendasNoDia.get(k) ?? 0) + 1);
+    }
 
-    const activeStatuses = leadsByStatus.filter(s => s.count > 0);
+    const pontosLeads   = dias.map((d) => ({ ...d, valor: leadsNoDia.get(d.date) ?? 0 }));
+    const pontosReceita = dias.map((d) => ({ ...d, valor: receitaNoDia.get(d.date) ?? 0 }));
+    const leadsNoPeriodo   = pontosLeads.reduce((a, p) => a + p.valor, 0);
+    const receitaNoPeriodo = pontosReceita.reduce((a, p) => a + p.valor, 0);
+    const vendasNoPeriodo  = dias.reduce((a, d) => a + (vendasNoDia.get(d.date) ?? 0), 0);
+
+    // Todas as etapas, na ordem do caminho da venda — as zeradas também, para
+    // o funil não mudar de formato conforme o dia.
+    const funil = leadsByStatus.map((s) => ({
+        chave: s.key, nome: s.label, valor: s.count, apagado: s.key === 'perdido',
+    }));
 
     // ── Animações de contagem ─────────────────────────────────────────────────
-    const countLeads7d     = useCountUp(totalLeads7d);
-    const countLeadsTotal  = useCountUp(leads.length);
-
-    // ── Faturamento ───────────────────────────────────────────────────────────
-    const revenuePerDay = last7Days.map(({ date }) =>
-        soldCars
-            .filter(c => (c.sold_at ?? '').substring(0, 10) === date)
-            .reduce((sum, c) => sum + (Number(c.sold_price) || 0), 0)
-    );
-    const totalRevenue7d = revenuePerDay.reduce((a, b) => a + b, 0);
-    const soldCount7d    = soldCars.filter(c => {
-        const d = (c.sold_at ?? '').substring(0, 10);
-        return d >= last7Days[0].date && d <= last7Days[6].date;
-    }).length;
-    const countRevenue   = useCountUp(totalRevenue7d);
-    const countSales     = useCountUp(soldCount7d);
+    const countLeadsPeriodo = useCountUp(leadsNoPeriodo);
+    const countLeadsTotal   = useCountUp(leads.length);
+    const countRevenue      = useCountUp(receitaNoPeriodo);
+    const countSales        = useCountUp(vendasNoPeriodo);
 
     // ─────────────────────────────────────────────────────────────────────────
 
@@ -367,98 +214,50 @@ const Dashboard = () => {
                 aba de conversa. O ranking completo abre pelo "Ver ranking". */}
             <TempoRespostaResumo />
 
-            {/* ── Gráficos interativos ─────────────────────────────────────── */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1.5rem' }}>
+            {/* ── Gráficos ─────────────────────────────────────────────────── */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: '-0.75rem' }}>
+                <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>Desempenho</h2>
+                <div className="periodo-botoes" role="group" aria-label="Período dos gráficos">
+                    {[7, 30].map((n) => (
+                        <button key={n} type="button" className={periodo === n ? 'ativo' : ''}
+                            aria-pressed={periodo === n} onClick={() => setPeriodo(n)}>
+                            {n} dias
+                        </button>
+                    ))}
+                </div>
+            </div>
 
-                {/* Leads — Últimos 7 Dias */}
+            <div className="graficos-dupla">
                 <div className="card" style={{ padding: '1.5rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.9rem' }}>
-                        <div>
-                            <p style={{ margin: 0, fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                                Novos Leads
-                            </p>
-                            <h2 style={{ margin: '2px 0 0', fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                                Últimos 7 dias
-                            </h2>
-                        </div>
-                        <div style={{ textAlign: 'right' }}>
-                            <span style={{ fontSize: '1.75rem', fontWeight: 800, color: '#6366f1', lineHeight: 1 }}>
-                                {countLeads7d}
-                            </span>
-                            <p style={{ margin: '2px 0 0', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                                leads captados
-                            </p>
-                        </div>
-                    </div>
-                    <AreaChart points={leadsPerDay} labels={dayLabels} color="#6366f1" />
+                    <CabecalhoGrafico titulo="Novos leads" sub={`Últimos ${periodo} dias`}
+                        numeros={[{ valor: countLeadsPeriodo.toLocaleString('pt-BR'), legenda: 'no período' }]} />
+                    <GraficoDeLinha pontos={pontosLeads} inteiro nome="Novos leads"
+                        formatar={(v) => `${v.toLocaleString('pt-BR')} ${v === 1 ? 'lead' : 'leads'}`}
+                        vazio="Nenhum lead novo neste período." />
                 </div>
 
-                {/* Funil Visual */}
                 <div className="card" style={{ padding: '1.5rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.9rem' }}>
-                        <div>
-                            <p style={{ margin: 0, fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                                Pipeline
-                            </p>
-                            <h2 style={{ margin: '2px 0 0', fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                                Funil por Status
-                            </h2>
-                        </div>
-                        <div style={{ textAlign: 'right' }}>
-                            <span style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1 }}>
-                                {countLeadsTotal}
-                            </span>
-                            <p style={{ margin: '2px 0 0', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                                total de leads
-                            </p>
-                        </div>
-                    </div>
-                    {activeStatuses.length > 0 ? (
-                        <BarChart items={activeStatuses} />
+                    <CabecalhoGrafico titulo="Funil de leads" sub="Quantos estão em cada etapa"
+                        numeros={[{ valor: countLeadsTotal.toLocaleString('pt-BR'), legenda: 'leads no total' }]} />
+                    {leads.length > 0 ? (
+                        <BarrasDoFunil itens={funil} total={leads.length} />
                     ) : (
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 136, color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 192, color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
                             Nenhum lead cadastrado ainda.
                         </div>
                     )}
                 </div>
             </div>
 
-            {/* ── Faturamento ──────────────────────────────────────────────── */}
             <div className="card" style={{ padding: '1.5rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.9rem' }}>
-                    <div>
-                        <p style={{ margin: 0, fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                            Faturamento
-                        </p>
-                        <h2 style={{ margin: '2px 0 0', fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                            Vendas — Últimos 7 dias
-                        </h2>
-                    </div>
-                    <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'flex-start' }}>
-                        <div style={{ textAlign: 'right' }}>
-                            <span style={{ fontSize: '1.75rem', fontWeight: 800, color: '#10b981', lineHeight: 1 }}>
-                                {fmtBRL(countRevenue)}
-                            </span>
-                            <p style={{ margin: '2px 0 0', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                                receita no período
-                            </p>
-                        </div>
-                        <div style={{ textAlign: 'right' }}>
-                            <span style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1 }}>
-                                {countSales}
-                            </span>
-                            <p style={{ margin: '2px 0 0', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                                {soldCount7d === 1 ? 'venda' : 'vendas'}
-                            </p>
-                        </div>
-                    </div>
-                </div>
-                <AreaChart
-                    points={revenuePerDay}
-                    labels={dayLabels}
-                    color="#10b981"
-                    formatValue={fmtBRL}
-                />
+                <CabecalhoGrafico titulo="Faturamento" sub={`Vendas dos últimos ${periodo} dias`}
+                    numeros={[
+                        { valor: fmtBRL(countRevenue), legenda: 'receita no período' },
+                        { valor: countSales.toLocaleString('pt-BR'), legenda: vendasNoPeriodo === 1 ? 'venda' : 'vendas' },
+                    ]} />
+                <GraficoDeLinha pontos={pontosReceita} colunas cor="var(--serie-2)" nome="Faturamento"
+                    formatar={fmtBRL} formatarEixo={fmtEixoBRL}
+                    vazio="Nenhuma venda registrada neste período." />
             </div>
 
             <div className="dashboard-grid">
@@ -500,49 +299,11 @@ const Dashboard = () => {
                     </div>
                 </section>
 
-                {/* ── Funil de leads ──────────────────────────────────────── */}
+                {/* ── Últimas conversas ───────────────────────────────────── */}
                 <section className="dashboard-section card">
                     <div className="section-title">
-                        <h2>Funil de Leads</h2>
-                        <button className="btn-text" onClick={() => navigate('/leads')}>
-                            Ver leads <ChevronRight size={16} />
-                        </button>
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', padding: '0.25rem 0' }}>
-                        {leadsByStatus.map(({ key, label, color, bg, count }) => (
-                            count > 0 && (
-                                <div key={key} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                    <span style={{
-                                        width: 80, fontSize: '0.78rem', fontWeight: 600,
-                                        color, background: bg, borderRadius: 20,
-                                        padding: '2px 8px', textAlign: 'center', flexShrink: 0,
-                                    }}>
-                                        {label}
-                                    </span>
-                                    <div style={{ flex: 1, height: 8, borderRadius: 4, background: 'var(--input-bg)', overflow: 'hidden' }}>
-                                        <div style={{
-                                            height: '100%', borderRadius: 4, background: color,
-                                            width: `${Math.min(100, (count / Math.max(leads.length, 1)) * 100)}%`,
-                                            transition: 'width 0.3s',
-                                        }} />
-                                    </div>
-                                    <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-text-main)', width: 24, textAlign: 'right' }}>
-                                        {count}
-                                    </span>
-                                </div>
-                            )
-                        ))}
-                        {leads.length === 0 && (
-                            <p className="text-muted" style={{ fontSize: '0.85rem' }}>Nenhum lead ainda.</p>
-                        )}
-                    </div>
-                </section>
-
-                {/* ── Últimas conversas ───────────────────────────────────── */}
-                <section className="dashboard-section card" style={{ gridColumn: '1 / -1' }}>
-                    <div className="section-title">
                         <h2>Últimas Conversas Ativas</h2>
-                        <button className="btn-text" onClick={() => navigate('/conversations')}>
+                        <button className="btn-text" onClick={() => navigate('/conversas')}>
                             Ver todas <ChevronRight size={16} />
                         </button>
                     </div>
@@ -571,7 +332,7 @@ const Dashboard = () => {
                                 })();
                                 return (
                                     <div key={conv.id} className="list-item" style={{ cursor: 'pointer' }}
-                                        onClick={() => navigate('/conversations')}>
+                                        onClick={() => navigate(`/conversas?c=${conv.id}`)}>
                                         <div className="item-avatar" style={{ background: s.color, color: '#fff' }}>
                                             {name.substring(0, 2).toUpperCase()}
                                         </div>

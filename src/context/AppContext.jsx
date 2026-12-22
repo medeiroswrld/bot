@@ -260,23 +260,37 @@ export const AppProvider = ({ children }) => {
   // ========== Fetch Leads from Supabase ==========
   const fetchLeads = useCallback(async (userId) => {
     try {
-      const { data: dbLeads, error } = await supabase
-        .from('leads')
-        // O `!car_id` NAO e enfeite: desde que `sold_car_id` passou a apontar
-        // pra `cars` tambem (063), existem DUAS chaves estrangeiras de leads
-        // pra cars e o PostgREST recusa o embed ambiguo — a busca inteira
-        // falhava e a lista de leads vinha vazia. Dica por COLUNA em vez do
-        // nome da constraint, que depende de como o Postgres batizou.
-        .select(`
-          *,
-          cars!car_id ( brand, model, version )
-        `)
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
+      // O Supabase entrega no máximo 1000 linhas por pedido. Num pedido só, a
+      // loja com mais leads que isso via a lista — e o "Total de leads" do
+      // Início — travar em 1000 para sempre. Então busca em páginas até vir
+      // uma incompleta. O `id` no desempate mantém a ordem estável entre as
+      // páginas: sem ele, leads criados no mesmo instante (importação) podiam
+      // repetir numa página e faltar na outra.
+      const PAGINA = 1000;
+      const dbLeads = [];
+      for (let de = 0; ; de += PAGINA) {
+        const { data, error } = await supabase
+          .from('leads')
+          // O `!car_id` NAO e enfeite: desde que `sold_car_id` passou a apontar
+          // pra `cars` tambem (063), existem DUAS chaves estrangeiras de leads
+          // pra cars e o PostgREST recusa o embed ambiguo — a busca inteira
+          // falhava e a lista de leads vinha vazia. Dica por COLUNA em vez do
+          // nome da constraint, que depende de como o Postgres batizou.
+          .select(`
+            *,
+            cars!car_id ( brand, model, version )
+          `)
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(de, de + PAGINA - 1);
 
-      if (error) {
-        console.error('[LEADS] Erro ao buscar leads:', error);
-        return;
+        if (error) {
+          console.error('[LEADS] Erro ao buscar leads:', error);
+          return;
+        }
+        dbLeads.push(...(data ?? []));
+        if ((data ?? []).length < PAGINA) break;
       }
 
       const mapped = (dbLeads || []).map(l => ({

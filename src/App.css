@@ -1464,3 +1464,75 @@ html .introjs-dark {
   .conv-acoes { flex-wrap: wrap; justify-content: flex-end; }
   .conv-acoes button { flex: 0 0 auto; }
 }
+
+/* ══════════════════════════════════════════
+   GRÁFICOS (views/Graficos.jsx)
+   Cores por papel, com um tom próprio para o tema escuro — não é o mesmo
+   azul invertido. Conferidas contra o fundo do cartão nos dois temas.
+══════════════════════════════════════════ */
+.grafico {
+  --serie-1: #257de0;          /* leads, funil */
+  --serie-2: #008a17;          /* faturamento */
+  --grafico-grade: #e7e7e7;
+  --grafico-eixo: #c2c2c2;
+  --grafico-apagado: #b9bcc4;  /* fora do caminho da venda (perdidos) */
+}
+html.dark .grafico {
+  --serie-1: #338ced;
+  --serie-2: #0aac23;
+  --grafico-grade: #2b2b30;
+  --grafico-eixo: #47474d;
+  --grafico-apagado: #55565e;
+}
+.grafico-marca {
+  font-size: 11px;
+  fill: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.grafico-balao {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-md);
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+.grafico-balao-titulo { font-size: 0.7rem; color: var(--text-secondary); }
+.grafico-balao-valor {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 0.9rem; font-weight: 700; color: var(--text-primary);
+}
+.grafico-chave { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+/* Funil: nome · barra · número, com as barras na mesma linha de base. */
+.funil-linha {
+  display: grid;
+  grid-template-columns: 118px 1fr 84px;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  transition: opacity 0.15s;
+}
+.funil-nome { font-size: 0.82rem; color: var(--text-primary); white-space: nowrap; }
+.funil-trilho { display: flex; height: 14px; border-left: 1px solid var(--grafico-eixo); }
+.funil-barra { height: 100%; border-radius: 0 4px 4px 0; }
+.funil-valor {
+  display: flex; justify-content: flex-end; align-items: baseline; gap: 6px;
+  font-size: 0.85rem; font-weight: 600; color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.funil-fatia { font-size: 0.72rem; font-weight: 400; color: var(--text-secondary); min-width: 30px; text-align: right; }
+
+/* Seletor de período dos gráficos do Início. */
+.periodo-botoes { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--r-sm); background: var(--input-bg); border: 1px solid var(--border); }
+.periodo-botoes button {
+  border: none; background: none; cursor: pointer; font: inherit;
+  font-size: 0.8rem; font-weight: 500; color: var(--text-secondary);
+  padding: 4px 12px; border-radius: 6px;
+}
+.periodo-botoes button.ativo { background: var(--card-bg); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-xs); }
+.graficos-dupla { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+@media (max-width: 900px) { .graficos-dupla { grid-template-columns: minmax(0, 1fr); } }
