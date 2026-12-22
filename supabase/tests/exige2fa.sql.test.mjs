@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 const ler = (nome) => readFileSync(new URL(`../migrations/${nome}`, import.meta.url), 'utf8');
 const m130 = ler('130_indicacao.sql');
 const m136 = ler('136_exige_2fa.sql');
+const m137 = ler('137_comecar_teste_so_o_proprio.sql');
 
 const db = new PGlite();
 
@@ -84,6 +85,8 @@ await db.exec(m130);
 // Idempotente: roda duas vezes.
 await db.exec(m136);
 await db.exec(m136);
+await db.exec(m137);
+await db.exec(m137);
 await db.exec(`
   grant select, insert, update, delete on all tables in schema public to authenticated, service_role;
   grant select on public.planos to anon;
@@ -233,6 +236,52 @@ await caso('aal2 não fura o isolamento entre lojas', async () => {
     await assert.rejects(
       db.query(`insert into public.leads (user_id, name) values ($1, 'x')`, [SEM_2FA]),
       /row-level security/);
+  });
+});
+
+// ─── 137: comecar_teste só da própria loja ──────────────────────────────────
+await caso('137: conta logada não inicia nem consulta o teste de OUTRA loja', async () => {
+  const antes = await um(
+    `select assinatura_status, trial_termina_em, bot_contratado from public.company_settings where user_id = $1`, [PENDENTE]);
+  assert.equal(antes.trial_termina_em, null);
+
+  // Sem 2FA em aal1 e com 2FA em aal2: nenhuma das duas alcança a loja alheia.
+  await sessao(SEM_2FA, 'aal1', async () => {
+    await assert.rejects(db.query(`select public.comecar_teste($1)`, [PENDENTE]), /própria conta/);
+    await assert.rejects(db.query(`select public.comecar_teste(null)`), /própria conta/);
+    // Loja que JÁ está em teste: a data dela também não vaza.
+    await assert.rejects(db.query(`select public.comecar_teste($1)`, [COM_2FA]), /própria conta/);
+  });
+  await sessao(COM_2FA, 'aal2', async () => {
+    await assert.rejects(db.query(`select public.comecar_teste($1)`, [PENDENTE]), /própria conta/);
+  });
+
+  const depois = await um(
+    `select assinatura_status, trial_termina_em, bot_contratado from public.company_settings where user_id = $1`, [PENDENTE]);
+  assert.deepEqual(depois, antes);
+});
+
+await caso('137: a própria loja inicia o teste, e repetir devolve a mesma data', async () => {
+  await sessao(PENDENTE, 'aal1', async () => {
+    const a = (await um(`select public.comecar_teste($1) as fim`, [PENDENTE])).fim;
+    const b = (await um(`select public.comecar_teste($1) as fim`, [PENDENTE])).fim;
+    assert.ok(a);
+    assert.equal(new Date(b).getTime(), new Date(a).getTime());
+  });
+  const cs = await um(
+    `select assinatura_status, bot_contratado from public.company_settings where user_id = $1`, [PENDENTE]);
+  assert.deepEqual(cs, { assinatura_status: 'trial', bot_contratado: true });
+});
+
+await caso('137: service_role continua podendo iniciar o teste de qualquer loja', async () => {
+  const NOVA = '44444444-4444-4444-8444-444444444444';
+  await db.exec(`
+    insert into auth.users values ('${NOVA}');
+    insert into public.company_settings (user_id, company_name) values ('${NOVA}', 'Nova');
+    grant execute on function public.comecar_teste(uuid) to service_role;
+  `);
+  await como('service_role', { role: 'service_role' }, async () => {
+    assert.ok((await um(`select public.comecar_teste($1) as fim`, [NOVA])).fim);
   });
 });
 
