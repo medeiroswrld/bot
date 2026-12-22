@@ -1,5 +1,6 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 // Instagram Business Login — conecta o Direct da loja sem ela colar ID nem
 // token na mão.
@@ -70,6 +71,8 @@ Deno.serve(async (req) => {
     const { data: { user }, error: userErr } =
       await userClient.auth.getUser(authHeader.replace('Bearer ', ''));
     if (userErr || !user) return json({ error: 'Não autenticado' }, 401);
+    const semMfa = await exigeMfa(req, user.id, CORS);
+    if (semMfa) return semMfa;
 
     let body: { code?: string; redirect_uri?: string; desconectar?: boolean };
     try { body = await req.json(); } catch { return json({ error: 'JSON inválido' }, 400); }

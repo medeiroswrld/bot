@@ -16,6 +16,9 @@ import { supabase } from './supabase.js';
 
 const APELIDO = 'App autenticador';
 
+const TENTATIVAS = 3;
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
 /** Só dígitos: o usuário cola "123 456" ou com traço, e o Supabase recusa. */
 const limpar = (codigo) => String(codigo ?? '').replace(/\D/g, '');
 
@@ -25,13 +28,28 @@ const limpar = (codigo) => String(codigo ?? '').replace(/\D/g, '');
  * `nextLevel` é o nível que a conta EXIGE; `currentLevel` é o que a sessão tem.
  * Quem não cadastrou fator tem nextLevel 'aal1' e passa direto.
  *
- * Em caso de erro devolve false de propósito: uma falha de rede aqui não pode
- * trancar o lojista do lado de fora do próprio sistema.
+ * Em caso de erro tenta de novo (3 vezes ao todo) e, se continuar falhando,
+ * LANÇA. Antes devolvia false — "na dúvida, libera" —, e isso fazia de uma
+ * falha de rede um atalho por cima do 2FA. Quem chama mostra "não consegui
+ * confirmar" com um botão de tentar de novo; ninguém fica trancado, só não
+ * entra sem a resposta.
+ *
+ * `cliente` existe por causa do painel do administrador, que tem sessão
+ * própria (supabaseAdmin).
  */
-export const precisaDesafio = async () => {
-  const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-  if (error || !data) return false;
-  return data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+export const precisaDesafio = async (cliente = supabase) => {
+  let ultimoErro = null;
+  for (let i = 0; i < TENTATIVAS; i++) {
+    if (i > 0) await esperar(400 * i);
+    try {
+      const { data, error } = await cliente.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!error && data) return data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+      ultimoErro = error ?? new Error('Resposta vazia do servidor de autenticação.');
+    } catch (e) {
+      ultimoErro = e;
+    }
+  }
+  throw ultimoErro;
 };
 
 /** Fatores separados por estado. */
@@ -70,12 +88,12 @@ export const criarFator = async () => {
 };
 
 /** Confirma o primeiro código e ATIVA o fator. */
-export const confirmarFator = async (factorId, codigo) => {
+export const confirmarFator = async (factorId, codigo, cliente = supabase) => {
   const { data: desafio, error: erroDesafio } =
-    await supabase.auth.mfa.challenge({ factorId });
+    await cliente.auth.mfa.challenge({ factorId });
   if (erroDesafio) throw erroDesafio;
 
-  const { error } = await supabase.auth.mfa.verify({
+  const { error } = await cliente.auth.mfa.verify({
     factorId,
     challengeId: desafio.id,
     code: limpar(codigo),
@@ -84,12 +102,12 @@ export const confirmarFator = async (factorId, codigo) => {
 };
 
 /** Valida o código no login. Sobe a sessão de aal1 pra aal2. */
-export const responderDesafio = async (codigo) => {
-  const { data, error } = await supabase.auth.mfa.listFactors();
+export const responderDesafio = async (codigo, cliente = supabase) => {
+  const { data, error } = await cliente.auth.mfa.listFactors();
   if (error) throw error;
   const fator = (data?.totp ?? [])[0];
   if (!fator) throw new Error('Nenhum aplicativo autenticador cadastrado nesta conta.');
-  await confirmarFator(fator.id, codigo);
+  await confirmarFator(fator.id, codigo, cliente);
 };
 
 /**

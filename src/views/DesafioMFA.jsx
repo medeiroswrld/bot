@@ -27,14 +27,18 @@ const DesafioMFA = ({ onConfirmado }) => {
     setEnviando(true);
     try {
       await responderDesafio(limpo);
-      onConfirmado?.();
     } catch (err) {
       // O erro do Supabase aqui é em inglês e genérico; o que o usuário precisa
       // saber é que código do autenticador expira a cada 30 segundos.
       setErro('Código inválido ou vencido. Confira no aplicativo e tente de novo — ele troca a cada 30 segundos.');
       setCodigo('');
       setEnviando(false);
+      return;
     }
+    // Fora do try: o código JÁ foi aceito. O que vem agora é a recarga dos
+    // dados (que o banco só entrega em aal2), e uma falha nela não pode virar
+    // "código inválido". O botão segue em "Verificando..." até terminar.
+    await onConfirmado?.();
   };
 
   return (

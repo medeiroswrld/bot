@@ -26,6 +26,7 @@
 // chargeback.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -68,6 +69,8 @@ Deno.serve(async (req) => {
     });
     const { data: { user }, error: erroUser } = await userClient.auth.getUser();
     if (erroUser || !user) return json({ error: 'Não autenticado' }, 401);
+    const semMfa = await exigeMfa(req, user.id, CORS);
+    if (semMfa) return semMfa;
 
     const admin = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
 

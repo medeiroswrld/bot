@@ -44,6 +44,7 @@ import {
 import { maskPhone } from '../_shared/maskPII.ts';
 import { podeDisparar, COLUNAS_DISPARO } from '../_shared/botGuards.ts';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 import { estaDescadastrado } from '../_shared/descadastro.ts';
 
 // Margem sobre as 24h da Meta. Entre esta função decidir e a mensagem sair, o
@@ -122,6 +123,8 @@ Deno.serve(async (req) => {
     const { data: { user }, error: authErr } =
       await anon.auth.getUser(authHeader.replace('Bearer ', ''));
     if (authErr || !user) return json({ error: 'Não autenticado' }, 401);
+    const semMfa = await exigeMfa(req, user.id, cors);
+    if (semMfa) return semMfa;
 
     const userId = user.id;
 

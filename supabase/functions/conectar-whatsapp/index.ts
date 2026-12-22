@@ -1,6 +1,8 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
+import { ID_META, numeroEstaNaWaba, numeroEhDeOutraLoja, entraComoPrincipal } from './posse.ts';
 
 // Embedded Signup — recebe o resultado do fluxo da Meta e conecta o WhatsApp
 // do lojista ao tenant dele.
@@ -45,6 +47,8 @@ serve(async (req) => {
     const { data: { user }, error: userErr } =
       await userClient.auth.getUser(authHeader.replace('Bearer ', ''));
     if (userErr || !user) return json({ error: 'Não autenticado' }, 401);
+    const semMfa = await exigeMfa(req, user.id, corsHeaders);
+    if (semMfa) return semMfa;
 
     // 2. Body vindo do Embedded Signup
     let body: { code?: string; waba_id?: string; phone_number_id?: string; pin?: string; desconectar?: boolean };
@@ -145,6 +149,11 @@ serve(async (req) => {
     if (!code)    return json({ error: 'code ausente (o Embedded Signup não concluiu).' }, 400);
     if (!wabaId)  return json({ error: 'waba_id ausente.' }, 400);
     if (!phoneId) return json({ error: 'phone_number_id ausente.' }, 400);
+    // Os dois vêm do navegador e vão pro caminho da URL da Graph. Id da Meta é
+    // só dígito; qualquer outra coisa é recusada antes de virar pedido.
+    if (!ID_META.test(wabaId) || !ID_META.test(phoneId)) {
+      return json({ error: 'waba_id ou phone_number_id em formato inválido.' }, 400);
+    }
 
     const appId     = Deno.env.get('META_APP_ID') ?? '';
     const appSecret = Deno.env.get('WHATSAPP_APP_SECRET') ?? '';
@@ -173,6 +182,52 @@ serve(async (req) => {
       return json({ error: 'A Meta não devolveu o token de acesso.', etapas }, 502);
     }
     marcar('trocar code por token', true);
+
+    // 3b. O número é MESMO desta conta da Meta?
+    //
+    // O `phone_number_id` veio do navegador. O token prova que a loja controla
+    // a WABA — não que o número informado é dela. Sem esta conferência, bastava
+    // conectar a própria Meta e mandar o id do número de OUTRA loja: a gravação
+    // lá embaixo trocava o dono da linha e o webhook passava a entregar aqui as
+    // mensagens dos clientes de lá.
+    //
+    // Vem ANTES de assinar o webhook e de guardar o token: quem não passa não
+    // deixa rastro nenhum. Falha na consulta conta como "não é": na dúvida, não
+    // conecta.
+    const naWaba = await numeroEstaNaWaba(GRAPH, wabaId, phoneId, accessToken);
+    if (naWaba !== 'sim') {
+      marcar('conferir que o número é desta conta da Meta', false,
+        naWaba === 'nao' ? 'o número não está na WABA autorizada' : 'não consegui listar os números da WABA');
+      console.warn(`[conectar] RECUSADO: user=${user.id} phone_number_id=${phoneId} waba=${wabaId} (${naWaba})`);
+      return json({ error: 'Esse número não pertence à conta da Meta que você autorizou.', etapas }, 403);
+    }
+    marcar('conferir que o número é desta conta da Meta', true);
+
+    // 3c. E não está conectado a OUTRA loja aqui dentro?
+    //
+    // Trava independente da anterior, de propósito: mesmo que a Meta confirme o
+    // número, a linha de outra loja não troca de dono por este caminho. Se o
+    // número mudou de mãos de verdade, a loja antiga desconecta (ou o suporte
+    // remove) e aí a nova conecta.
+    const admin = createClient(supabaseUrl, serviceKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data: existente, error: existenteErr } = await admin
+      .from('whatsapp_numbers')
+      .select('user_id, principal')
+      .eq('phone_number_id', phoneId)
+      .maybeSingle();
+    if (existenteErr) {
+      // Não aborta: a gravação lá embaixo não sobrescreve linha de ninguém
+      // (insert puro, e a unicidade do phone_number_id barra a duplicata).
+      console.warn('[conectar] não consegui consultar whatsapp_numbers:', existenteErr.message);
+    }
+    if (numeroEhDeOutraLoja(existente, user.id)) {
+      marcar('conferir que o número não é de outra loja', false, 'já está conectado a outra conta');
+      console.error(`[conectar] RECUSADO: user=${user.id} tentou conectar phone_number_id=${phoneId}, que pertence a user=${existente?.user_id}`);
+      return json({ error: 'Esse número já está conectado a outra conta. Fale com o suporte.', etapas }, 409);
+    }
+    marcar('conferir que o número não é de outra loja', true);
 
     // 4. Assina o webhook na WABA do cliente. Sem isto NENHUMA mensagem chega —
     //    é a única etapa da Graph que aborta, porque conectar sem webhook é
@@ -207,9 +262,6 @@ serve(async (req) => {
     }
 
     // 6. Token cifrado no Vault. Mesma RPC usada pelo set-whatsapp-token.
-    const admin = createClient(supabaseUrl, serviceKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
     const { error: vaultErr } = await admin.rpc('set_whatsapp_token', {
       p_user_id: user.id,
       p_token:   accessToken,
@@ -243,33 +295,55 @@ serve(async (req) => {
     //
     // A conta acima responde "ja existe numero ativo, entao este e um
     // adicional" — verdade quando o numero e novo, mentira quando a loja esta
-    // reconectando o que ja tinha. Como o upsert casa por phone_number_id, um
-    // `principal: false` ali SOBRESCREVE a linha existente; o trigger
-    // `espelha_numero_principal` nao acha mais nenhum principal e zera o
-    // `company_settings.whatsapp_phone_number_id`.
+    // reconectando o que ja tinha. Um `principal: false` gravado por cima da
+    // linha existente faz o trigger `espelha_numero_principal` nao achar mais
+    // nenhum principal e zerar o `company_settings.whatsapp_phone_number_id`.
     //
     // Resultado: a loja clica para consertar a conexao e perde o numero
     // inteiro. Queimou em 24/09, com a DSC fora do ar e prestes a clicar.
-    const { data: existente } = await admin
-      .from('whatsapp_numbers')
-      .select('principal')
-      .eq('phone_number_id', phoneId)
-      .maybeSingle();
+    //
+    // `existente` foi lido la em cima (3c) e, se chegou aqui, e desta loja.
+    const ehPrincipal = entraComoPrincipal(existente, ehPrimeiro);
 
-    const ehPrincipal = existente ? existente.principal === true : ehPrimeiro;
+    // Gravacao SEM upsert, de proposito.
+    //
+    // O upsert com onConflict em `phone_number_id` regravava a linha inteira —
+    // inclusive o `user_id`. Era ele que trocava o dono do numero. Agora sao
+    // dois caminhos que nao conseguem fazer isso:
+    //
+    //   reconexao -> UPDATE filtrado por phone_number_id E user_id: so toca na
+    //                linha desta loja, e nunca escreve user_id.
+    //   numero novo -> INSERT puro: se outra loja conectou o mesmo numero no
+    //                meio do caminho, a unicidade (083) recusa com 23505.
+    const linha = { waba_id: wabaId, principal: ehPrincipal, ativo: true };
+    let numErr: { code?: string; message: string } | null = null;
+    let gravou = false;
 
-    const { error: numErr } = await admin
-      .from('whatsapp_numbers')
-      .upsert(
-        {
-          user_id: user.id,
-          phone_number_id: phoneId,
-          waba_id: wabaId,
-          principal: ehPrincipal,
-          ativo: true,
-        },
-        { onConflict: 'phone_number_id' },
-      );
+    if (existente) {
+      const { data: atualizadas, error } = await admin
+        .from('whatsapp_numbers')
+        .update(linha)
+        .eq('phone_number_id', phoneId)
+        .eq('user_id', user.id)
+        .select('id');
+      numErr = error;
+      gravou = !error && (atualizadas?.length ?? 0) > 0;
+    }
+    // Numero novo — ou a linha sumiu entre a leitura e o update (a loja
+    // desconectou em outra aba): entra como insert.
+    if (!gravou && !numErr) {
+      const { error } = await admin
+        .from('whatsapp_numbers')
+        .insert({ user_id: user.id, phone_number_id: phoneId, ...linha });
+      numErr = error;
+    }
+
+    if (numErr?.code === '23505') {
+      // Corrida: outra conta gravou este numero depois da conferencia 3c.
+      marcar('salvar o número', false, 'já está conectado a outra conta');
+      console.error(`[conectar] RECUSADO (corrida): user=${user.id} phone_number_id=${phoneId} já pertence a outra conta`);
+      return json({ error: 'Esse número já está conectado a outra conta. Fale com o suporte.', etapas }, 409);
+    }
 
     if (numErr) {
       // Migration 083 ainda não rodou: segue pelo caminho antigo em vez de

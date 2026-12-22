@@ -5,6 +5,7 @@
 // o mesmo peso do token do WhatsApp.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCors } from '../_shared/cors.ts';
+import { exigeMfa } from '../_shared/exigeMfa.ts';
 
 Deno.serve(async (req) => {
   // CORS por requisicao: o modulo compartilhado usa allowlist de origem, entao
@@ -30,6 +31,8 @@ Deno.serve(async (req) => {
   });
   const { data: { user }, error: userErr } = await userClient.auth.getUser();
   if (userErr || !user) return json({ error: 'Não autenticado' }, 401);
+  const semMfa = await exigeMfa(req, user.id, CORS);
+  if (semMfa) return semMfa;
 
   let body: { token?: string; remove?: boolean; canal?: string };
   try { body = await req.json(); } catch { return json({ error: 'JSON inválido' }, 400); }

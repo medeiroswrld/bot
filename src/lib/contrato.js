@@ -8,6 +8,8 @@
 // Descartado: exige coordenada fixa por campo e quebra a cada ajuste de layout.
 // HTML é editável, reflui sozinho e imprime igual em qualquer navegador.
 
+import { escaparHtml, urlHttps } from './escaparHtml.js';
+
 const soNumeros = (s) => String(s ?? '').replace(/\D/g, '');
 
 export const formatarCPF = (v) => {
@@ -175,7 +177,15 @@ export const CAMPOS = [
 
 /** Troca os {{marcadores}} pelos valores. Marcador sem dado vira ____ em vez de
  *  sumir: espaço em branco num contrato é visível e se preenche à caneta;
- *  marcador apagado passa despercebido e vira cláusula sem sentido. */
+ *  marcador apagado passa despercebido e vira cláusula sem sentido.
+ *
+ *  SEGURANÇA: o resultado vai pra `dangerouslySetInnerHTML` (pré-visualização)
+ *  e pra `document.write` (impressão). O MODELO é HTML da própria loja e entra
+ *  como está; todo DADO (`dados.*`) entra escapado. Nome de comprador, placa,
+ *  endereço — tudo isso é digitado por alguém, e sem escape um
+ *  `<img src=x onerror=...>` no nome rodava código na sessão de quem abrisse o
+ *  contrato. Quem acrescentar um bloco novo aqui: `escaparHtml` em tudo que
+ *  vier de `dados`. */
 export const montarContrato = (modelo, dados) => {
   const bruto = String(modelo || MODELO_PADRAO);
 
@@ -207,7 +217,7 @@ export const montarContrato = (modelo, dados) => {
     const col = (rotulo, nome) => `<div class="assinatura">`
       + `<div class="linha"></div>`
       + `<p>${rotulo}</p>`
-      + (nome ? `<p><small>${nome}</small></p>` : '')
+      + (nome ? `<p><small>${escaparHtml(nome)}</small></p>` : '')
       + `</div>`;
     // O nome embaixo da linha é o que o contrato de papel não tinha: quem lê
     // depois não precisa adivinhar de quem é a assinatura.
@@ -217,8 +227,11 @@ export const montarContrato = (modelo, dados) => {
       + `</div>`;
   };
 
-  const blocoLogo = () => (dados.loja_logo
-    ? `<div class="logo"><img src="${dados.loja_logo}" alt=""></div>`
+  // Só https (a logo vem do Storage, que é https) e com o atributo escapado.
+  // URL de outro esquema, ou que nem URL é, cai no mesmo caminho de "sem logo".
+  const logo = urlHttps(dados.loja_logo);
+  const blocoLogo = () => (logo
+    ? `<div class="logo"><img src="${escaparHtml(logo)}" alt=""></div>`
     // Sem logo cadastrada não deixa buraco nem traço: some.
     : '');
 
@@ -232,7 +245,7 @@ export const montarContrato = (modelo, dados) => {
 
   return html.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, campo) => {
     const v = dados[campo];
-    return v === undefined || v === null || v === '' ? '________' : String(v);
+    return v === undefined || v === null || v === '' ? '________' : escaparHtml(v);
   });
 };
 

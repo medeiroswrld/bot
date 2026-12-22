@@ -465,9 +465,29 @@ export const AppProvider = ({ children }) => {
 
   // ========== Auth State Listener ==========
   const subscriptionRef = useRef(null);
+  // A mesma sequência do login, guardada para o `recarregarDados` (2FA) usar.
+  const carregarTudoRef = useRef(null);
 
   useEffect(() => {
     let mounted = true;
+
+    carregarTudoRef.current = async (uid) => {
+      try {
+        // Sequencial pelo mesmo motivo do carregamento do login, logo abaixo.
+        await fetchProfile(uid);
+        await fetchInventory(uid);
+        await fetchLeads(uid);
+        await fetchAppointments(uid);
+        await fetchCompanySettings(uid);
+        await fetchVehicleInterests(uid);
+        await fetchMessageTemplates(uid);
+        await fetchCampaigns(uid);
+        await fetchFinancialEntries(uid);
+        await fetchRecurringExpenses(uid);
+      } catch (err) {
+        console.error('[AUTH] Erro ao recarregar dados depois do 2FA:', err);
+      }
+    };
 
     // Usar onAuthStateChange como mecanismo ÚNICO (recomendação Supabase v2)
     // INITIAL_SESSION é o primeiro evento disparado e contém a sessão restaurada
@@ -559,7 +579,12 @@ export const AppProvider = ({ children }) => {
           profileFetchedRef.current = false;
           if (mounted) setIsLoading(false);
 
-        } else if (event === 'TOKEN_REFRESHED') {
+        } else if (event === 'TOKEN_REFRESHED' || event === 'MFA_CHALLENGE_VERIFIED') {
+          // MFA_CHALLENGE_VERIFIED: o código do autenticador trocou o token
+          // aal1 por um aal2. Aqui só se guarda a sessão nova; quem recarrega
+          // os dados é o portão do 2FA (App.jsx), via recarregarDados. Buscar
+          // dados DENTRO deste callback travaria: o verify ainda segura o lock
+          // do auth enquanto avisa os ouvintes.
           setSession(newSession);
           setUser(newSession?.user ?? null);
         }
@@ -2232,6 +2257,18 @@ export const AppProvider = ({ children }) => {
   }, [user?.id, fetchLeads, fetchAppointments, fetchCompanySettings, fetchVehicleInterests]);
 
   // ========== Context Value ==========
+  // Recarrega tudo que o login carrega. Existe por causa do 2FA: o banco só
+  // entrega dados a quem tem fator cadastrado depois do código (sessão aal2,
+  // migration 136), e o carregamento do login roda ANTES do código — volta
+  // vazio. O portão do 2FA (App.jsx) chama isto assim que o código confere.
+  const recarregarDados = async () => {
+    const uid = user?.id;
+    if (!uid) return;
+    // Mesmo teto do carregamento do login: uma consulta pendurada não pode
+    // deixar o botão do código girando para sempre.
+    await Promise.race([carregarTudoRef.current?.(uid), new Promise((r) => setTimeout(r, 8000))]);
+  };
+
   const value = {
     // Local data spread first, so it doesn't override explicit auth state!
     ...data,
@@ -2250,6 +2287,7 @@ export const AppProvider = ({ children }) => {
 
     // Auth
     isAuthenticated,
+    recarregarDados,
     precisaNovaSenha,
     recuperarSenha,
     confirmarCadastro,
