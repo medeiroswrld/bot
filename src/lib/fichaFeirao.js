@@ -20,6 +20,7 @@
 //
 // Campo vazio NÃO vira linha em branco nem "—": a caixa some. Ficha com buraco
 // parece desleixo da loja, e o cliente repara.
+import { escaparHtml } from './escaparHtml.js';
 
 const semValor = (v) => v === null || v === undefined || String(v).trim() === '';
 
@@ -43,9 +44,7 @@ const km = (v) => {
 
 // Escapa o que vem do banco. O lojista digita o que quiser na descrição, e um
 // "<" solto quebraria a folha inteira em silêncio.
-const esc = (s) => String(s ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;');
+const esc = escaparHtml;
 
 const soDigitos = (v) => String(v ?? '').replace(/\D/g, '');
 
@@ -147,7 +146,7 @@ function fichaDeUmCarro(car, loja, qr) {
 
   ${(qr || telefoneVisivel) ? `
   <div class="chamada">
-    ${qr ? `<img class="qr" src="${qr}" alt="">` : ''}
+    ${qr ? `<img class="qr" src="${esc(qr)}" alt="">` : ''}
     <div class="chamada-texto">
       <strong>Gostou deste?</strong>
       <p>${qr ? 'Aponte a câmera do celular e fale com a gente agora — já vem com este veículo na mensagem.' : 'Fale com a gente pelo WhatsApp.'}</p>
