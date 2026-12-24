@@ -13,6 +13,8 @@ import {
   normalizarPrazos, sexoPeloNome, camposFaltando, perguntaDeAutorizacaoFeita, TEXTO_AUTORIZACAO,
   acharCarroPelaDescricao, montarFormulario,
 } from '../_shared/fichaFinanciamento.ts';
+import { notaDeHorario, notaDeFechamentos, somaDias, type ExcecaoAgenda } from '../_shared/notaHorario.ts';
+import { emRetomada, falasDoVendedor, minutosParado, notaDeRetomada, type MsgHist } from '../_shared/retomada.ts';
 
 // deploy: vendas ETAPA A (consultar_estoque cruza visitas) + fixes agendamento (8380dc1)
 
@@ -130,81 +132,8 @@ function getBrazilDateInfo(tz = 'America/Sao_Paulo'): { label: string; iso: stri
   return { label, iso };
 }
 
-/**
- * Nota de horario pro modelo, entregue como ULTIMA mensagem (nunca no system
- * prompt).
- *
- * O system prompt so tem a DATA, de proposito: hora muda a cada minuto e
- * invalidaria o prompt caching. A suposicao era que computeFreeSlots cobria o
- * resto server-side — mas ele so roda quando o modelo CHAMA a tool. Quando o
- * bot escreve "quer vir hoje ou amanha?" em texto livre, as 20h, nada valida, e
- * ele oferece um dia que ja acabou.
- *
- * Aqui a hora entra pelo array de mensagens, DEPOIS dos cache breakpoints do
- * system prompt e das tools, entao o cache continua valendo.
- */
-function notaDeHorario(
-  settings: Record<string, unknown> | null,
-  // Dia de feirão abre fora do horário semanal da loja. Sem este parâmetro a
-  // nota lê só o business_hours e contradiz a agenda: no domingo de feirão ela
-  // diria "a loja NAO abre hoje, nao ofereca visita" enquanto o
-  // ver_horarios_disponiveis devolve a tarde inteira livre (a exceção de agenda
-  // sobrepõe o horário semanal). O bot recusaria visita no dia mais movimentado
-  // do evento, sem erro nenhum aparecendo.
-  //
-  // Nota: exceção criada À MÃO pela loja (um domingo de feriado em que ela
-  // abre) ainda tem essa divergência. É anterior a este trabalho e exigiria uma
-  // query por mensagem; o feirão sai de graça porque o evento já está carregado.
-  eventoHoje: { nome: string; hora_inicio: string; hora_fim: string } | null = null,
-): string {
-  // Fuso DA LOJA: e esta hora que impede o bot de oferecer um dia que ja acabou.
-  const tz = String(settings?.timezone ?? 'America/Sao_Paulo');
-  const agora = new Date();
-  const hhmm = new Intl.DateTimeFormat('pt-BR', {
-    timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(agora);
-
-  const DIAS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-  const diaCurto = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz, weekday: 'short',
-  }).format(agora).toLowerCase().slice(0, 3);
-  const dayKey = DIAS.includes(diaCurto) ? diaCurto : 'mon';
-
-  type DayHours = { open?: boolean; start?: string; end?: string };
-  const bh = (settings?.business_hours ?? null) as Record<string, DayHours> | null;
-  const hoje = bh?.[dayKey];
-
-  const base = `(sistema: agora sao ${hhmm} no horario de Brasilia.`;
-
-  // Hoje é dia de evento: o horário do evento MANDA, e o "não abre hoje" do
-  // horário semanal não vale.
-  if (eventoHoje) {
-    const abreEv  = String(eventoHoje.hora_inicio || '09:00');
-    const fechaEv = String(eventoHoje.hora_fim    || '21:00');
-    if (hhmm >= fechaEv) {
-      return `${base} Hoje e dia de ${eventoHoje.nome} e a loja fechou as ${fechaEv}. NAO ofereca visita para hoje — hoje ja acabou.)`;
-    }
-    if (hhmm < abreEv) {
-      return `${base} Hoje e dia de ${eventoHoje.nome}: a loja abre as ${abreEv} e fecha as ${fechaEv}. Hoje e possivel, mas so a partir das ${abreEv}.)`;
-    }
-    return `${base} Hoje e dia de ${eventoHoje.nome} e a loja esta ABERTA, fecha as ${fechaEv}. Se oferecer hoje, so horario depois de ${hhmm} e antes de ${fechaEv}.)`;
-  }
-
-  if (bh && !hoje?.open) {
-    return `${base} A loja NAO abre hoje. Nao ofereca visita para hoje; ofereca o proximo dia em que a loja abre. Confirme os horarios com a tool antes de sugerir.)`;
-  }
-
-  const abre  = String(hoje?.start ?? settings?.business_hours_start ?? '09:00');
-  const fecha = String(hoje?.end   ?? settings?.business_hours_end   ?? '18:00');
-
-  if (hhmm >= fecha) {
-    return `${base} A loja fechou as ${fecha}. NAO ofereca visita para hoje — hoje ja acabou. O mais cedo possivel e amanha.)`;
-  }
-  if (hhmm < abre) {
-    return `${base} A loja abre as ${abre} e fecha as ${fecha}. Hoje ainda e possivel, mas so a partir das ${abre}.)`;
-  }
-  return `${base} A loja fecha as ${fecha}. Se oferecer hoje, so horario depois de ${hhmm} e antes de ${fecha}.)`;
-}
+// notaDeHorario (a hora e o expediente de hoje pro modelo) mora em
+// ../_shared/notaHorario.ts, com os testes dela.
 
 // ─── mescla mensagens consecutivas do mesmo papel ────────────────────────────
 
@@ -700,6 +629,8 @@ async function executeTool(
     // Moeda e formato do pais da loja. Sem isto, o preco escrito PARA O
     // CLIENTE sai em real mesmo num stand que opera em euro.
     moeda?: string; locale?: string;
+    // O bot está respondendo logo depois de um vendedor (ver retomada.ts).
+    retomada?: boolean;
   },
   supabase: SupabaseClient,
 ): Promise<unknown> {
@@ -1133,6 +1064,16 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
   }
 
   if (name === 'convidar_para_comunidade') {
+    // Na retomada o assunto é o que o vendedor deixou pela metade; o link do
+    // grupo ali soa como robô se intrometendo (foi o que aconteceu com "já
+    // fiz negócio, obrigada" → link do grupo). Não conta como convite: a
+    // pessoa continua podendo receber depois.
+    if (ctx.retomada) {
+      return {
+        ja_convidado: true,
+        mensagem: 'Agora não é hora do convite (o bot está retomando a conversa do vendedor). NÃO mencione grupo nenhum e siga o assunto da conversa.',
+      };
+    }
     const { data: cfg } = await supabase
       .from('company_settings')
       .select('link_comunidade, link_comunidade_nome')
@@ -1908,6 +1849,19 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
   }
 
   if (name === 'chamar_atendente') {
+    // Na retomada a equipe JÁ largou esta conversa uma vez. Pôr em 'pending'
+    // deixaria o bot mudo, e a devolução automática só pega 'human': se
+    // ninguém aparecer, o cliente fica sem resposta de novo, o mesmo buraco que
+    // a devolução existe pra tapar. Então avisa a equipe e o bot segue.
+    if (ctx.retomada) {
+      const motivo = String(input.motivo ?? '').trim() || 'cliente esperando retorno do vendedor';
+      avisarPendente(userId, customerName ?? '', `Bot retomou a conversa: ${motivo}`, conversationId);
+      log.info('retomada: equipe avisada sem tirar o bot da conversa', { action: 'chamar_atendente', motivo });
+      return {
+        sucesso: true,
+        mensagem: 'Equipe avisada. Você CONTINUA nesta conversa: diga que o vendedor está cuidando disso e siga ajudando no que puder, sem prometer o que só ele faz.',
+      };
+    }
     await supabase
       .from('conversations')
       .update({ status: 'pending' })
@@ -4267,6 +4221,11 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   //    20 = ~10 trocas. Trade-off: menos tokens por chamada, porém conversas
   //    longas perdem o começo (nome, FORD, carro discutido no início).
   const HISTORY_LIMIT = 20;
+  // Na RETOMADA (o bot respondendo logo depois de um vendedor) a janela dobra:
+  // o vendedor costuma trocar várias mensagens curtas e empurra pra fora o
+  // carro, a simulação ou a troca de que estavam falando — exatamente o assunto
+  // que o bot precisa puxar. Só nesse turno; o resto segue com 20.
+  const HISTORY_LIMIT_RETOMADA = 40;
   // `created_at` NÃO é enfeite: duas notas do fim do array decidem pela IDADE
   // da mensagem (a do disparo, pra se calar depois de tratado; a do eco, pra
   // saber o que o bot acabou de dizer). Sem a coluna aqui, `Date.parse` devolve
@@ -4277,9 +4236,13 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     .select('role, content, created_at')
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: false })
-    .limit(HISTORY_LIMIT);
+    .limit(HISTORY_LIMIT_RETOMADA);
 
-  const orderedMessages = (rawMessages ?? []).reverse();
+  const todasRecentes = (rawMessages ?? []).reverse();
+  // Retomada = a última fala DA LOJA foi de um vendedor (role 'agent'): vale
+  // para a devolução automática e para o "Devolver ao bot" do CRM.
+  const retomando = emRetomada(todasRecentes as MsgHist[]);
+  const orderedMessages = retomando ? todasRecentes : todasRecentes.slice(-HISTORY_LIMIT);
 
   // ── 5. Carrega configurações e FAQs da concessionária ─────────────────────
   const { data: settings } = await supabase
@@ -4456,6 +4419,26 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     && eventoVigente.data_fim    >= hojeNaLoja
     ? eventoVigente
     : null;
+
+  // Feriados e horários especiais marcados pela loja, de hoje a 10 dias. A nota
+  // de horário precisa deles: o "pode vir amanhã" em texto livre não passa
+  // pelo computeFreeSlots, e sem isto o bot convida pra um dia em que a loja
+  // está fechada. Uma busca indexada (user_id, date) por mensagem; se falhar,
+  // segue sem — a agenda continua barrando o agendamento no servidor.
+  let excecoesAgenda: ExcecaoAgenda[] = [];
+  {
+    const { data: excRows, error: excErr } = await supabase
+      .from('schedule_exceptions')
+      .select('date, closed, start_time, end_time, note')
+      .eq('user_id', userId)
+      .gte('date', hojeNaLoja)
+      .lte('date', somaDias(hojeNaLoja, 10));
+    if (excErr) log.warn('falha ao ler feriados para a nota de horário', { action: 'nota_horario', error: excErr.message });
+    else excecoesAgenda = (excRows ?? []) as ExcecaoAgenda[];
+  }
+  const excecaoHoje = excecoesAgenda.find((e) => e.date === hojeNaLoja) ?? null;
+  const notaFechamentos = notaDeFechamentos(excecoesAgenda, hojeNaLoja);
+
   // Nota de chegada por anúncio, colada DEPOIS da de horário: é a última coisa
   // que o modelo lê e é ela que decide a abertura. Ver notaDeAnuncio.
   //
@@ -4482,6 +4465,21 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   // decide o empate é a última lida.
   const notaEco = notaDeEco(orderedMessages);
 
+  // Falas do vendedor que estão no histórico chegam ao modelo como se fossem
+  // dele (as duas viram 'assistant'). Na retomada vai a instrução de como
+  // continuar; depois, só o aviso de quais falas foram do vendedor.
+  const notaVendedor = notaDeRetomada({
+    atendente: (conv.atendente as string | null) ?? null,
+    minutos: minutosParado(orderedMessages as MsgHist[]),
+    falas: falasDoVendedor(orderedMessages as MsgHist[]),
+    retomando,
+  });
+  if (retomando) {
+    log.info('retomada: bot assume depois do vendedor', {
+      action: 'retomada', janela: orderedMessages.length, temNota: Boolean(notaVendedor),
+    });
+  }
+
   // A conta dos dias vem logo depois da de horário: as duas respondem "que dia
   // é hoje e o que isso significa", e separá-las deixava o modelo com a hora na
   // mão e a data no chute.
@@ -4489,10 +4487,12 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
 
   history.push({
     role: 'user',
-    content: notaDeHorario((settings ?? {}) as Record<string, unknown>, eventoHoje)
+    content: notaDeHorario((settings ?? {}) as Record<string, unknown>, eventoHoje, excecaoHoje)
+      + (notaFechamentos ? `\n\n${notaFechamentos}` : '')
       + (notaDias ? `\n\n${notaDias}` : '')
       + (notaAnuncio ? `\n\n${notaAnuncio}` : '')
       + (notaDisparo ? `\n\n${notaDisparo}` : '')
+      + (notaVendedor ? `\n\n${notaVendedor}` : '')
       + (notaEco ? `\n\n${notaEco}` : ''),
   });
 
@@ -4526,6 +4526,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     userId, conversationId, customerPhone, customerName, phoneNumberId,
     token: waToken, log, canal, contaId: contaIdSocial, tokenSocial,
     moeda: settings?.moeda ?? 'BRL', locale: settings?.locale ?? 'pt-BR',
+    retomada: retomando,
   };
   let finalText = '';
   const toolsUsadas = new Set<string>();  // o que o modelo REALMENTE chamou neste turno

@@ -9,6 +9,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { botPodeResponder, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
 import { exigirAgendador } from '../_shared/autorizacao.ts';
+import { ehDespedida } from '../_shared/retomada.ts';
 
 const json = (d: unknown, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -68,15 +69,21 @@ Deno.serve(async (req) => {
       // responder só troca a etiqueta. Atendente por último = a bola está com o
       // cliente; devolver em silêncio basta, e fazer o bot falar aqui seria ele
       // se intrometendo num assunto que não acompanhou.
+      //
+      // Cliente por último, mas só se despedindo ("obrigada", "até 🙏", "já
+      // fiz negócio"): a conversa acabou. Fazer o bot falar ali era mandar o
+      // link do grupo pra quem acabou de dizer que comprou em outro lugar.
       const { data: ultima } = await supabase
         .from('messages')
-        .select('role')
+        .select('role, content')
         .eq('conversation_id', conv.id)
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      const clienteEsperando = ultima?.role === 'customer';
+      const clienteFalouPorUltimo = ultima?.role === 'customer';
+      const despediu = clienteFalouPorUltimo && ehDespedida(String(ultima?.content ?? ''));
+      const clienteEsperando = clienteFalouPorUltimo && !despediu;
 
       const { error: erroUp } = await supabase
         .from('conversations')
@@ -100,7 +107,7 @@ Deno.serve(async (req) => {
 
       devolvidas++;
       if (clienteEsperando) acionar.push(conv.id);
-      console.log(`[devolver] conversa ${conv.id} devolvida ao bot (${minutos}min, cliente esperando: ${clienteEsperando})`);
+      console.log(`[devolver] conversa ${conv.id} devolvida ao bot (${minutos}min, cliente esperando: ${clienteEsperando}${despediu ? ', cliente se despediu: bot fica quieto' : ''})`);
     }
   }
 
