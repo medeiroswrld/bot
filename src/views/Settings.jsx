@@ -2251,8 +2251,10 @@ const Settings = ({ grupos = null, cabecalho = undefined, extras = null }) => {
                                         style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5 }} />
                                     <p style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)',
                                                 marginTop: 4, lineHeight: 1.5 }}>
-                                        Em branco usa o texto do exemplo. É sempre a mesma frase — se o
-                                        cliente responder, o assistente volta a conversar normalmente.
+                                        Em branco usa o texto do exemplo. Quando dá pra saber qual carro
+                                        o cliente estava vendo, a mensagem fala dele e convida pra ver de
+                                        perto. Este texto vai nos outros casos. Quem já tem visita marcada
+                                        ou disse que desistiu não recebe nada.
                                     </p>
                                 </div>
                             </div>

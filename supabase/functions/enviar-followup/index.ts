@@ -12,9 +12,12 @@
 // inteira dentro dessa janela, e por isso funciona nos dois canais e não
 // esperou nenhuma aprovação para entrar no ar.
 //
-// E a mensagem é FIXA, não escrita pelo modelo. Também de propósito: sem
-// chamada de LLM, o follow-up não tem custo marginal nenhum — nem de template,
-// nem de token. A loja pode editar o texto, mas é um texto.
+// E a mensagem não é escrita pelo modelo. Também de propósito: sem chamada de
+// LLM, o follow-up não tem custo marginal nenhum — nem de template, nem de token.
+//
+// O texto depende da conversa (../_shared/conviteVisita.ts): quando dá pra saber
+// qual carro o cliente estava vendo, fala dele e convida pra ver de perto; se a
+// loja já convidou, só pergunta se ficou dúvida; senão vai o texto da loja.
 //
 // ── O que impede isto de virar spam ────────────────────────────────────────
 //
@@ -28,6 +31,8 @@
 //   • respeita suspensão, plano sem bot e assinatura vencida
 //   • respeita a lista de números bloqueados da loja
 //   • não fala com quem respondeu SAIR (migration 129, só WhatsApp)
+//   • não fala com quem já tem visita marcada nem com quem disse que desistiu
+//   • não repete convite que o bot ou o vendedor já fez
 //
 // As quatro primeiras vivem na view `conversas_para_followup` e aqui; as duas
 // últimas vêm de `botGuards`, compartilhadas com todo o resto.
@@ -40,6 +45,10 @@ import { buildCors } from '../_shared/cors.ts';
 import { chavesDescadastradas } from '../_shared/descadastro.ts';
 import { chaveTelefone } from '../_shared/telefone.ts';
 import { exigirAgendador } from '../_shared/autorizacao.ts';
+import { somaDias, type ExcecaoAgenda } from '../_shared/notaHorario.ts';
+import {
+  avisoDeAbertura, decidirFollowup, type CarroLoja, type MsgConversa,
+} from '../_shared/conviteVisita.ts';
 
 const PADRAO = 'E aí, o que achou? Se bateu alguma dúvida sobre o carro, é só me chamar por aqui.';
 
@@ -84,38 +93,115 @@ function palavrasDoEvento(nomeEvento: string, nomeLoja: string): string[] {
  * Devolve o texto PADRÃO em vez de não enviar: o follow-up continua fazendo o
  * trabalho dele, só sem a parte que virou mentira. Silêncio seria uma segunda
  * falha em cima da primeira.
+ *
+ * `eventoVigente`: o texto anuncia um evento que ainda NÃO acabou. Aí a loja
+ * escreveu aquilo pra agora, e ele vale mais que o convite do carro.
  */
 // deno-lint-ignore no-explicit-any
 async function textoSeguro(supabase: any, userId: string, texto: string, nomeLoja: string) {
   try {
     const hoje = new Date().toISOString().slice(0, 10);
-    const { data: vencidos } = await supabase
+    const { data: eventos } = await supabase
       .from('eventos')
       .select('nome, data_fim')
-      .eq('user_id', userId)
-      .lt('data_fim', hoje);
+      .eq('user_id', userId);
 
-    if (!vencidos?.length) return { texto, trocado: false, evento: '' };
+    if (!eventos?.length) return { texto, trocado: false, evento: '', eventoVigente: false };
 
     const alvo = texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
-    for (const e of vencidos as Array<{ nome: string; data_fim: string }>) {
+    let eventoVigente = false;
+    for (const e of eventos as Array<{ nome: string; data_fim: string }>) {
       const palavras = palavrasDoEvento(String(e.nome ?? ''), nomeLoja);
       if (!palavras.length) continue;
       // TODAS as palavras distintivas, não qualquer uma: com "qualquer", um
       // evento chamado "Semana do Carro" bloquearia todo texto que dissesse
       // "carro" — ou seja, todos.
       if (palavras.every((p) => alvo.includes(p))) {
-        return { texto: PADRAO, trocado: true, evento: String(e.nome) };
+        if (String(e.data_fim) >= hoje) { eventoVigente = true; continue; }
+        return { texto: PADRAO, trocado: true, evento: String(e.nome), eventoVigente: false };
       }
     }
-    return { texto, trocado: false, evento: '' };
+    return { texto, trocado: false, evento: '', eventoVigente };
   } catch (e) {
     // Falhar aqui não pode calar o follow-up: na dúvida manda o que a loja
     // escreveu, que é o comportamento de sempre.
     console.error('[followup] não consegui conferir evento vencido:', e);
-    return { texto, trocado: false, evento: '' };
+    return { texto, trocado: false, evento: '', eventoVigente: false };
   }
+}
+
+/** Data de hoje NA LOJA, YYYY-MM-DD. */
+const hojeNaLoja = (tz: string): string =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'America/Sao_Paulo' }).format(new Date());
+
+/** Estoque e agenda da loja: o que muda por LOJA, lido uma vez por rodada. */
+type ContextoLoja = { carros: CarroLoja[]; abertura: { pode: boolean; aviso: string } };
+
+// deno-lint-ignore no-explicit-any
+async function contextoDaLoja(supabase: any, userId: string, tz: string, businessHours: unknown): Promise<ContextoLoja> {
+  const hoje = hojeNaLoja(tz);
+  const [carros, excecoes, eventos] = await Promise.all([
+    supabase.from('cars').select('id, brand, model, year, price, status, vehicle_type')
+      .eq('user_id', userId).order('created_at', { ascending: false }).limit(1000),
+    supabase.from('schedule_exceptions').select('date, closed')
+      .eq('user_id', userId).gte('date', hoje).lte('date', somaDias(hoje, 10)),
+    supabase.from('eventos').select('data_inicio, data_fim')
+      .eq('user_id', userId).eq('ativo', true).gte('data_fim', hoje),
+  ]);
+  for (const [nome, r] of Object.entries({ carros, excecoes, eventos })) {
+    if (r.error) console.error(`[followup] user ${userId}: falha ao ler ${nome}:`, r.error.message);
+  }
+  return {
+    // Sem estoque lido, nenhum carro é reconhecido e sai o texto da loja.
+    carros: (carros.data ?? []) as CarroLoja[],
+    // Sem saber se a loja abre, melhor não chamar ninguém pra porta fechada.
+    abertura: excecoes.error || eventos.error
+      ? { pode: false, aviso: '' }
+      : avisoDeAbertura(
+        businessHours as Record<string, { open?: boolean }> | null,
+        (excecoes.data ?? []) as ExcecaoAgenda[],
+        (eventos.data ?? []) as { data_inicio: string; data_fim: string }[],
+        hoje,
+      ),
+  };
+}
+
+/**
+ * O que ESTA conversa precisa pra decidir o texto. null = não deu pra conferir,
+ * e aí a conversa fica pra próxima rodada (30 min): mandar sem saber se a
+ * pessoa já tem visita marcada é justamente o que se quer evitar.
+ */
+// deno-lint-ignore no-explicit-any
+async function contextoDaConversa(supabase: any, userId: string, conversationId: string, telefone: string, tz: string) {
+  const [msgs, visitas] = await Promise.all([
+    supabase.from('messages').select('role, content')
+      .eq('conversation_id', conversationId).order('created_at', { ascending: false }).limit(60),
+    // Desde ontem: quem acabou de vir à loja também não precisa de convite.
+    supabase.from('appointments').select('id')
+      .eq('user_id', userId).eq('customer_phone', telefone)
+      .in('status', ['scheduled', 'confirmed'])
+      .gte('appointment_date', somaDias(hojeNaLoja(tz), -1)).limit(1),
+  ]);
+  if (msgs.error || visitas.error) {
+    console.error('[followup] não consegui ler a conversa:', msgs.error?.message ?? visitas.error?.message);
+    return null;
+  }
+  const mensagens = ((msgs.data ?? []) as MsgConversa[]).reverse();
+
+  // De qual carro são as últimas fotos enviadas. Só as últimas: é o carro mais
+  // recente que importa, e a lista de URLs vai na própria consulta.
+  const urls = [...new Set(
+    mensagens.map((m) => String(m.content ?? '').match(/^\[foto\]\s+(\S+)/i)?.[1] ?? '').filter(Boolean),
+  )].slice(-5);
+  const fotos = new Map<string, string>();
+  if (urls.length) {
+    const { data, error } = await supabase.from('car_images').select('car_id, image_url')
+      .eq('user_id', userId).in('image_url', urls);
+    if (error) console.error('[followup] falha ao ler fotos:', error.message);
+    for (const f of (data ?? []) as { car_id: string; image_url: string }[]) fotos.set(f.image_url, f.car_id);
+  }
+  return { mensagens, temVisita: Boolean(visitas.data?.length), fotos };
 }
 
 /**
@@ -179,9 +265,13 @@ Deno.serve(async (req) => {
     fbPageId: string;
     nomeLoja: string;
     tokenSocial: Record<string, string>;
+    contexto: ContextoLoja | null;
   }>();
 
   let enviados = 0, pulados = 0, deVendedor = 0, trocadosPorEventoVencido = 0, descadastrados = 0;
+  // Quantos saíram com cada texto, e quantos foram poupados. É por aqui que se
+  // mede se o convite por carro está alcançando gente de verdade.
+  const porTipo: Record<string, number> = {};
 
   // Quem respondeu SAIR, por loja, numa consulta só. Isto importa mais do que
   // parece: a confirmação do SAIR é a última palavra NOSSA na conversa, que é
@@ -216,7 +306,7 @@ Deno.serve(async (req) => {
     if (!porLoja.has(userId)) {
       const { data: cfg } = await supabase
         .from('company_settings')
-        .select(`${COLUNAS_GUARDA}, ig_user_id, fb_page_id, company_name`)
+        .select(`${COLUNAS_GUARDA}, ig_user_id, fb_page_id, company_name, business_hours`)
         .eq('user_id', userId)
         .maybeSingle();
       porLoja.set(userId, {
@@ -226,6 +316,7 @@ Deno.serve(async (req) => {
         fbPageId: String((cfg as { fb_page_id?: string })?.fb_page_id ?? ''),
         nomeLoja: String((cfg as { company_name?: string })?.company_name ?? ''),
         tokenSocial: {},
+        contexto: null,
       });
     }
     const loja = porLoja.get(userId)!;
@@ -265,7 +356,25 @@ Deno.serve(async (req) => {
         'Atualize a mensagem de follow-up em Configurações.',
       );
     }
-    const texto = seguro.texto;
+
+    const tz = String(g.timezone ?? '');
+    const conversa = await contextoDaConversa(supabase, userId, String(c.conversation_id), destino, tz);
+    if (!conversa) { pulados++; continue; }
+    loja.contexto ??= await contextoDaLoja(supabase, userId, tz, g.business_hours ?? null);
+
+    const decisao = decidirFollowup({
+      ...conversa,
+      ...loja.contexto,
+      textoDaLoja: seguro.texto,
+      padrao: PADRAO,
+      textoFalaDeEvento: seguro.eventoVigente,
+    });
+    if (!decisao.enviar) {
+      porTipo[decisao.tipo] = (porTipo[decisao.tipo] ?? 0) + 1;
+      pulados++;
+      continue;
+    }
+    const texto = decisao.texto;
     const canal = String(c.channel ?? 'whatsapp');
     let ok = false;
 
@@ -342,11 +451,12 @@ Deno.serve(async (req) => {
     await supabase.from('conversations').update(mudanca).eq('id', c.conversation_id);
 
     enviados++;
+    porTipo[decisao.tipo] = (porTipo[decisao.tipo] ?? 0) + 1;
     if (String(c.status ?? '') === 'human') deVendedor++;
   }
 
   console.log('[followup] rodada concluída', {
-    candidatas: candidatas.length, enviados, pulados, deVendedor, trocadosPorEventoVencido, descadastrados,
+    candidatas: candidatas.length, enviados, pulados, deVendedor, trocadosPorEventoVencido, descadastrados, porTipo,
   });
   return json({
     candidatas: candidatas.length, enviados, pulados, de_vendedor: deVendedor,
@@ -354,5 +464,6 @@ Deno.serve(async (req) => {
     // configurado, sem precisar caçar no log.
     trocados_por_evento_vencido: trocadosPorEventoVencido,
     descadastrados,
+    por_tipo: porTipo,
   });
 });
