@@ -46,6 +46,9 @@ const DoisFatores     = lazy(() => import('./views/DoisFatores.jsx'));
 const ResultadosAssistente = lazy(() => import('./views/ResultadosAssistente.jsx'));
 const VendasDoAssistente   = lazy(() => import('./views/VendasDoAssistente.jsx'));
 const TempoResposta        = lazy(() => import('./views/TempoResposta.jsx'));
+// Pergunta, uma semana antes, se a loja abre no feriado. Lazy: o calendário
+// só baixa depois que a tela já abriu.
+const AvisoFeriado         = lazy(() => import('./views/AvisoFeriado.jsx'));
 // Rota de RETORNO do Instagram: o navegador sai do CRM, autoriza no
 // instagram.com e volta aqui com o `code`. Precisa ser rota de verdade porque a
 // URI é registrada no painel da Meta e conferida por ela a cada conexão.
@@ -656,6 +659,13 @@ const AuthenticatedApp = () => {
         <Header onAbrirMenu={() => setMenuAberto(true)} />
         <AvisoTeste />
         <AvisoSuspensao />
+        {/* Nem por cima da tela de bloqueio, nem disputando a tela com o tour
+            de boas-vindas (que ainda não terminou quando tour_visto_em é nulo). */}
+        {!trancado && companySettings?.tour_visto_em && (
+          <Suspense fallback={null}>
+            <AvisoFeriado />
+          </Suspense>
+        )}
         <Suspense fallback={<PageLoader />}>
           <div key={location.pathname} className="page-transition">
             {trancado ? (
