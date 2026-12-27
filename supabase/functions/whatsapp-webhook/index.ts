@@ -476,8 +476,8 @@ async function acharOuCriarConversa(
           customer_name: existente.customer_name || senderName || null,
           // Conversa encerrada REABRE quando o cliente volta a escrever.
           //
-          // `closed` é arquivo, não mordaça: o bot só fica mudo em `human` e
-          // `pending`. Sem esta linha a conversa ficaria fora da caixa de
+          // `closed` é arquivo, não mordaça: o bot só fica mudo em
+          // `human`. Sem esta linha a conversa ficaria fora da caixa de
           // entrada com o bot respondendo por trás — o lojista não veria a
           // conversa acontecendo.
           //
@@ -1154,7 +1154,9 @@ ${legenda}` : `[imagem] ${url}`;
         // ninguem conseguiu ver, e alguem precisa olhar. Na loja sem bot, e a
         // unica coisa que acontece.
         await supabase.from('conversations')
-          .update({ last_message_at: new Date().toISOString(), status: 'pending' }).eq('id', convIdImg);
+          // Já assumida continua assumida: `pending` não cala mais o bot, e
+          // rebaixar aqui faria ele falar por cima do vendedor.
+          .update({ last_message_at: new Date().toISOString(), ...(isHumanImg ? {} : { status: 'pending' }) }).eq('id', convIdImg);
       }
     })());
 
@@ -1254,7 +1256,7 @@ ${legenda}` : `[imagem] ${url}`;
         // que ver. Na loja sem bot, e a unica coisa que acontece.
         await supabase.from('conversations').update({
           last_message_at: new Date().toISOString(),
-          ...(fb.handoff || !podeResponder ? { status: 'pending' } : {}),
+          ...(!isHuman && (fb.handoff || !podeResponder) ? { status: 'pending' } : {}),
         }).eq('id', convId);
       } catch (e) {
         console.error('[WH-audio] exceção no processamento de áudio:', e);

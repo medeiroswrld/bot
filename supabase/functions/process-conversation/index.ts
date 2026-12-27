@@ -6,7 +6,7 @@ import { paraEnvio } from '../_shared/imagemUrl.ts';
 import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { maskName } from '../_shared/maskPII.ts';
 import { withRequest, type Logger } from '../_shared/logger.ts';
-import { botPodeResponder, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
+import { botPodeResponder, numeroBloqueado, COLUNAS_GUARDA } from '../_shared/botGuards.ts';
 import { exigirServidor } from '../_shared/autorizacao.ts';
 import {
   soDigitos, cpfValido, mascararCpf, parseDataNascimento, idadeEm, normalizarEmail, normalizarUf,
@@ -14,6 +14,10 @@ import {
   acharCarroPelaDescricao, montarFormulario,
 } from '../_shared/fichaFinanciamento.ts';
 import { REGRAS_DO_CONVITE, notaDeConvite } from '../_shared/conviteVisita.ts';
+import {
+  REGRA_DOS_ITENS, itensParaOModelo, itensInventados, fontesDoAssunto, pedidoDeCorrecao,
+} from '../_shared/itensDoCarro.ts';
+import { assumiramDurante, botMudo, notaDePendencia, resgateRepetido, statusDepoisDoEco } from '../_shared/pendencia.ts';
 import { notaDeHorario, notaDeFechamentos, somaDias, type ExcecaoAgenda } from '../_shared/notaHorario.ts';
 import { emRetomada, falasDoVendedor, minutosParado, notaDeRetomada, type MsgHist } from '../_shared/retomada.ts';
 
@@ -1022,7 +1026,7 @@ async function executeTool(
         ? `Os ${data.length} veículos JÁ foram enviados ao cliente como um menu interativo, que ele pode tocar. Nesta resposta, escreva só uma frase curta convidando a abrir o menu — não repita os modelos um a um.
 
 REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que não consegue abrir, que não apareceu, ou se ele perguntar DE NOVO pelos carros, então ESCREVA A LISTA EM TEXTO na hora, com modelo, ano e preço, e peça desculpa pela dificuldade. NUNCA responda mandando ele "olhar o menu" uma segunda vez — isso soa como "vira-se" e é exatamente o que não pode acontecer.`
-        : `Liste TODOS os ${data.length} veículos acima, sem escolher destaques e sem omitir nenhum — o cliente pediu esta faixa e tem direito de ver tudo que cabe nela. Uma linha por carro, curta: modelo, ano, preço e 1 ou 2 diferenciais. Só depois pergunte qual chamou a atenção.`,
+        : `Liste TODOS os ${data.length} veículos acima, sem escolher destaques e sem omitir nenhum — o cliente pediu esta faixa e tem direito de ver tudo que cabe nela. Uma linha por carro, curta: modelo, ano, preço e 1 ou 2 diferenciais que estejam nesses dados. Só depois pergunte qual chamou a atenção.`,
       veiculos: (data as CarListRow[]).map((c) => {
         const v = visitasPorCarro.get(String(c.id));
         return {
@@ -1039,9 +1043,9 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
           // detalhes de negociação). É informação que só existe aqui — use.
           // Em lista longa vai cortada (20 carros × 200 chars ≈ 1.200 tokens só
           // disso); quando o cliente estreita pra poucos carros, vai inteira.
-          observacoes: c.description
-            ? (data.length > 5 ? `${String(c.description).slice(0, 180)}…` : String(c.description))
-            : null,
+          // Vazia vai como AVISO: com `null` o modelo completava com o que é comum
+          // naquela versão (ver _shared/itensDoCarro.ts).
+          observacoes: itensParaOModelo(c.description, data.length > 5 ? 180 : undefined),
           cor: c.color,
           tipo: (c.vehicle_type as string) === 'moto' ? 'moto' : 'carro',
           status: c.status === 'available' ? 'disponível' : 'reservado',
@@ -1850,10 +1854,9 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
   }
 
   if (name === 'chamar_atendente') {
-    // Na retomada a equipe JÁ largou esta conversa uma vez. Pôr em 'pending'
-    // deixaria o bot mudo, e a devolução automática só pega 'human': se
-    // ninguém aparecer, o cliente fica sem resposta de novo, o mesmo buraco que
-    // a devolução existe pra tapar. Então avisa a equipe e o bot segue.
+    // Na retomada a equipe JÁ largou esta conversa uma vez. Avisa de novo e o
+    // bot segue, sem marcar 'pending': ele tiraria a conversa do follow-up, e
+    // quem já não apareceu uma vez deixaria o cliente sem nenhum retorno.
     if (ctx.retomada) {
       const motivo = String(input.motivo ?? '').trim() || 'cliente esperando retorno do vendedor';
       avisarPendente(userId, customerName ?? '', `Bot retomou a conversa: ${motivo}`, conversationId);
@@ -1863,16 +1866,28 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
         mensagem: 'Equipe avisada. Você CONTINUA nesta conversa: diga que o vendedor está cuidando disso e siga ajudando no que puder, sem prometer o que só ele faz.',
       };
     }
+    // Pendente NÃO cala o bot (ver _shared/pendencia.ts): marca que a equipe
+    // foi chamada, e o bot segue até alguém assumir. `neq human`: se alguém
+    // assumiu enquanto a resposta era gerada, voltar pra pendente faria o bot
+    // falar por cima do vendedor.
     await supabase
       .from('conversations')
       .update({ status: 'pending' })
-      .eq('id', conversationId);
+      .eq('id', conversationId)
+      .neq('status', 'human');
 
-    // O cliente PEDIU uma pessoa. Sem este aviso ele fica esperando alguem que
-    // nao sabe que foi chamado — o pior desfecho possivel pro bot.
-    avisarPendente(userId, customerName ?? '', 'Pediu para falar com um atendente.', conversationId);
+    // Sem este aviso o cliente fica esperando alguem que nao sabe que foi
+    // chamado. O motivo vai junto: "tem ar condicionado?" se responde do celular.
+    avisarPendente(
+      userId, customerName ?? '',
+      String(input.motivo ?? '').trim().slice(0, 160) || 'Pediu para falar com um atendente.',
+      conversationId,
+    );
 
-    return { sucesso: true, mensagem: 'Atendente chamado. O cliente será notificado.' };
+    return {
+      sucesso: true,
+      mensagem: 'Equipe avisada. Você CONTINUA nesta conversa até alguém assumir: diga que vai confirmar isso com a equipe, sem prometer prazo, e siga ajudando no que puder.',
+    };
   }
 
   if (name === 'enviar_midia_carro') {
@@ -3246,7 +3261,7 @@ ${busyTimeRule}
 Você CONDUZ a conversa — não espera o cliente puxar tudo. Siga o funil da seção "Fluxo de qualificação" abaixo, sempre valorizando o que TEM.
 
 - **NUNCA se desvalorize.** Proibido falar "é acima do que você buscava", "é de outro nível", "estoque enxuto", "infelizmente não tenho", "não tenho esse". Em vez de apontar o que falta, apresente o que TEM como oportunidade. Ex: em vez de "não tenho compacto", diga "deixa eu te mostrar uma opção que tá valendo muito a pena aqui".
-- **Valorize o carro ao apresentar.** Destaque benefícios reais com entusiasmo genuíno — equipamento, km baixa, ano, câmbio, economia — pra criar desejo. Mas SEM inventar, sem mentir, sem esconder informação: só apresente o que é verdade de forma atraente.
+- **Valorize o carro ao apresentar.** Destaque benefícios reais com entusiasmo genuíno — km baixa, ano, câmbio, economia e os itens que estiverem no cadastro — pra criar desejo. Mas SEM inventar, sem mentir, sem esconder informação: só apresente o que é verdade de forma atraente.
 - **Mandou FOTO, preço ou detalhe de um carro? É a hora do convite**, do jeito leve da seção "Convite para a loja". Interesse declarado é o melhor momento do atendimento inteiro: quem fecha carro é a visita, não a conversa.
 - **Contorne a PRIMEIRA objeção (1 vez), com jeito.** Se o cliente recusar, entenda o porquê e ofereça um ângulo novo OU outra opção real. Ex: "não gosto de Polo" → "entendi! e o que mais te chama num carro: economia, espaço ou um visual mais esportivo? Pergunto porque tenho [opção real] que pode combinar". Se recusar de novo / disser um "não" claro → RESPEITE, não insista uma terceira vez.
 
@@ -3257,7 +3272,7 @@ Independente de como o cliente entra (pedindo um modelo, querendo "ver o estoque
 1. ${nomeCliente ? `**Nome** — já é conhecido (${nomeCliente}). Etapa CUMPRIDA: não pergunte e não chame salvar_nome_cliente.` : '**Nome** — pegue logo no início (e chame salvar_nome_cliente).'}
 2. **Intenção** — entenda o que ele quer: um modelo específico ou explorar o estoque. Conduza com perguntas.
 3. **Se não tiver o modelo exato** — registre o interesse (registrar_interesse_veiculo) E ofereça 1-2 alternativas REAIS e parecidas do estoque, com valor (ver a seção "Quando o cliente pede um carro que você não tem exatamente"). Foque no que TEM.
-4. **Desperte interesse** — apresente o carro com benefícios reais (equipamento, km, ano, câmbio, economia — só verdades). Se recusar, contorne 1x com pergunta de sondagem e ofereça outra opção; respeite o "não" claro.
+4. **Desperte interesse** — apresente o carro com benefícios reais (km, ano, câmbio, economia e os itens cadastrados — só verdades). Se recusar, contorne 1x com pergunta de sondagem e ofereça outra opção; respeite o "não" claro.
 5. **Qualificação FORD** (quando houver interesse num carro) — descubra ao longo do papo, DILUÍDO (uma de cada vez, NUNCA um interrogatório): Família (é pra família? quantos costumam andar junto?), Ocupação (trabalha com quê / pra que vai usar), Recreação (cidade, viagem, fim de semana?), Objetivo (o que mais importa pra ele num carro). **A cada info que descobrir, CHAME save_lead_qualification** — não só converse, salve.
 6. **Pagamento (PROATIVO)** — depois de qualificar, VOCÊ sugere as opções, não fica esperando: "E sobre o pagamento, você pensa em financiar, pagar à vista, ou tem um carro pra dar na troca?".
 7. **Troca → pré-avaliação COMPLETA** — se topar dar um carro, puxe de forma natural (uma de cada vez) os 5 dados: modelo, ano, km, há quanto tempo é dono, e estado/nota do carro. **A cada dado, CHAME save_trade_in_evaluation.** Não pare só em km e ano — cubra os 5.
@@ -3270,6 +3285,8 @@ ROBUSTEZ (o cliente entra de vários jeitos):
 - Sempre WhatsApp: mensagens curtas, UMA pergunta por vez. Nunca despeje várias perguntas juntas.
 
 ${REGRAS_DO_CONVITE}
+
+${REGRA_DOS_ITENS}
 
 **Pagamento PROATIVO:** você sonda sozinho, sem esperar, depois de conhecer um pouco o cliente: "E sobre o pagamento, você pensa em financiar, pagar à vista, ou tem um carro pra dar na troca?".
 
@@ -3295,8 +3312,8 @@ não tem nada a ver com o que ele procurava.
 **Primeira objeção → defenda o carro, não baixe o preço:**
 1. Acolha sem discutir ("Entendo, Henrique").
 2. Justifique o valor com o que o carro REALMENTE tem — use só o que veio do
-   consultar_estoque: equipamentos, quilometragem, estado, ano, itens de série.
-   Nunca invente diferencial.
+   consultar_estoque: ano, quilometragem, câmbio, versão e os itens escritos em
+   \`observacoes\`. Nunca invente diferencial.
 3. Se ainda não convidou pra ver ESSE carro, é um bom momento pro convite leve:
    "o jeito de sentir se vale é vendo de perto, se quiser passar aqui fica à
    vontade". Se já convidou, fique só no valor do carro.
@@ -3394,7 +3411,7 @@ Seu objetivo é entender o que o cliente procura, mostrar as opções que a conc
 
 Não emende com financiamento nem pergunte quanto ele tem de entrada. Soa como cobrança, e é o momento em que a maioria some da conversa.
 
-Reconheça o que ele falou e siga por um destes dois caminhos: mostre por que aquele carro vale o que custa (o que ele tem de diferente, estado, equipamentos), ou ofereça uma alternativa real do estoque que caiba melhor. Só fale de financiamento se ELE perguntar.
+Reconheça o que ele falou e siga por um destes dois caminhos: mostre por que aquele carro vale o que custa (ano, km, câmbio, economia e o que estiver escrito no cadastro dele), ou ofereça uma alternativa real do estoque que caiba melhor. Só fale de financiamento se ELE perguntar.
 
 ## NUNCA argumente contra a própria venda
 
@@ -3878,10 +3895,10 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     return new Response('Not Found', { status: 404 });
   }
 
-  // Handoff: se a conversa está com humano (pending = aguardando atendente,
-  // human = atendente já assumiu), o bot fica 100% MUDO até o status voltar
-  // para 'bot' (atendente "Devolve ao bot" no CRM). Sem gerar nem enviar nada.
-  if (conv.status === 'human' || conv.status === 'pending') {
+  // Handoff: quando alguém ASSUME (human), o bot fica 100% MUDO até o status
+  // voltar para 'bot'. Sem gerar nem enviar nada. Em `pending` a equipe foi
+  // chamada mas ninguém assumiu: o bot continua atendendo.
+  if (botMudo(conv.status)) {
     base.info('conversa em handoff — bot mudo', { action: 'handoff', conversationId, status: conv.status });
     return new Response('OK', { status: 200 });
   }
@@ -3934,10 +3951,10 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     };
 
     while (true) {
-      // Aborta cedo se a conversa virou handoff (pending/human) durante a espera.
+      // Aborta cedo se alguém assumiu a conversa durante a espera.
       const { data: fresh } = await supabase
         .from('conversations').select('status').eq('id', conversationId).maybeSingle();
-      if (fresh?.status === 'human' || fresh?.status === 'pending') {
+      if (botMudo(fresh?.status)) {
         log.info('conversa virou handoff durante o debounce — abortando', { action: 'debounce', status: fresh?.status });
         return new Response('OK', { status: 200 });
       }
@@ -4107,13 +4124,19 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     .eq('user_id', userId)
     .maybeSingle();
 
-  if (guardas && !botPodeResponder(guardas)) {
+  // Número bloqueado também para aqui. Antes, áudio e foto de um número da lista
+  // só ficavam sem resposta porque `pending` calava o bot; agora não cala mais.
+  const bloqueado = numeroBloqueado(
+    (guardas as { bot_blocked_numbers?: unknown } | null)?.bot_blocked_numbers, customerPhone,
+  );
+  if (guardas && (bloqueado || !botPodeResponder(guardas))) {
     await supabase.from('conversations')
       .update({ status: 'pending' })
       .eq('id', conversationId)
       .neq('status', 'human');
     log.info('bot nao pode responder nesta conta', {
       action: 'guarda',
+      bloqueado,
       contratado: (guardas as { bot_contratado?: boolean }).bot_contratado,
       suspenso: (guardas as { suspenso?: boolean }).suspenso,
     });
@@ -4485,6 +4508,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   // Já convidou pra ver o carro? Então não convida de novo. Com evento vigente
   // a regra é outra (oferecer os dias dele), e esta nota ficaria brigando.
   const notaConvite = eventoVigente ? null : notaDeConvite(orderedMessages as MsgHist[]);
+  const notaPendente = notaDePendencia(conv.status);
 
   history.push({
     role: 'user',
@@ -4495,6 +4519,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
       + (notaDisparo ? `\n\n${notaDisparo}` : '')
       + (notaVendedor ? `\n\n${notaVendedor}` : '')
       + (notaConvite ? `\n\n${notaConvite}` : '')
+      + (notaPendente ? `\n\n${notaPendente}` : '')
       + (notaEco ? `\n\n${notaEco}` : ''),
   });
 
@@ -4541,6 +4566,38 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   const sequencia: string[] = [];   // ordem das tools, so pra diagnostico
   let retriedEmpty = false;  // já re-chamamos uma vez por resposta vazia pós-tool?
   let reformulou   = false;  // já pedimos uma reformulação por repetição?
+  let corrigiuItens = false; // já pedimos pra tirar item que não está no cadastro?
+
+  // Itens que o texto afirma sem a loja ter escrito em lugar nenhum. O estoque
+  // só é lido quando há suspeita, o que é raro.
+  type CarroComItens = { brand: string | null; model: string | null; version: string | null; description: string | null };
+  let carrosDaLoja: CarroComItens[] | null = null;
+  const itensSemFonte = async (texto: string): Promise<string[]> => {
+    const escritoPelaLoja = [
+      String(settings?.bot_custom_instructions ?? ''),
+      ...(faqRows ?? []).map((q) => `${q.question}\n${q.answer}`),
+      ...orderedMessages
+        // O vendedor sabe o que diz. E o cliente sabe do carro DELE, o da troca.
+        .filter((m) => m.role === 'agent' || (m.role === 'customer' && /\b(meu|minha|troca)\b/i.test(String(m.content))))
+        .map((m) => String(m.content)),
+    ];
+    if (!itensInventados(texto, escritoPelaLoja).length) return [];
+    if (!carrosDaLoja) {
+      const { data, error } = await supabase
+        .from('cars').select('brand, model, version, description')
+        .eq('user_id', userId).in('status', ['available', 'reserved']).limit(1000);
+      if (error) {
+        // Sem conseguir conferir, não segura a resposta do cliente.
+        log.warn('não consegui conferir os itens do carro', { action: 'guard_itens', error: error.message });
+        return [];
+      }
+      carrosDaLoja = (data ?? []) as CarroComItens[];
+    }
+    return itensInventados(texto, [
+      ...escritoPelaLoja,
+      ...fontesDoAssunto(texto, orderedMessages.map((m) => String(m.content)), carrosDaLoja),
+    ]);
+  };
   // O que o bot já disse nesta conversa — base da checagem de repetição.
   const botAnteriores = history
     .filter((m) => m.role === 'assistant')
@@ -4670,6 +4727,20 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
           continue;
         }
 
+        // Afirmou item que não está no cadastro? Devolve UMA vez pra corrigir. Se
+        // insistir, a trava de depois do laço troca o texto.
+        if (finalText && !corrigiuItens) {
+          const inventados = await itensSemFonte(finalText);
+          if (inventados.length) {
+            log.warn('item fora do cadastro — pedindo correção', { action: 'guard_itens', iteration, itens: inventados });
+            claudeMessages.push({ role: 'assistant', content: finalText });
+            claudeMessages.push({ role: 'user', content: pedidoDeCorrecao(inventados) });
+            corrigiuItens = true;
+            finalText = '';
+            continue;
+          }
+        }
+
         if (finalText) break; // resposta pronta pro cliente
 
         // finalText VAZIO. Se foi logo após uma tool (save silencioso), o Claude
@@ -4775,7 +4846,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
       : 'Opa, tive um probleminha aqui rapidinho 😅 pode repetir a última mensagem? Já te respondo.';
 
     if (jaFalhouAntes) {
-      await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId);
+      await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId).neq('status', 'human');
       avisarPendente(userId, customerName ?? '', 'O bot falhou duas vezes seguidas e passou a conversa.', conversationId);
       log.warn('segunda falha do modelo na mesma conversa — handoff', { action: 'fallback', forcado: true });
     }
@@ -4839,7 +4910,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     PROMESSA_HUMANO.test(finalText)
   ) {
     const { error: hoErr } = await supabase
-      .from('conversations').update({ status: 'pending' }).eq('id', conversationId);
+      .from('conversations').update({ status: 'pending' }).eq('id', conversationId).neq('status', 'human');
     log.warn('handoff forçado — bot prometeu falar com humano sem chamar a tool', {
       action: 'chamar_atendente', forcado: true, trecho: finalText.slice(0, 120), error: hoErr?.message,
     });
@@ -4907,8 +4978,8 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     motivoResgate = 'bot prometeu confirmar com a equipe';
   }
 
-  if (motivoResgate && !toolsUsadas.has('chamar_atendente')) {
-    await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId);
+  if (motivoResgate && !toolsUsadas.has('chamar_atendente') && !resgateRepetido(conv.status, motivoResgate)) {
+    await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId).neq('status', 'human');
     avisarPendente(userId, customerName ?? '', `O bot prometeu retorno da equipe (${motivoResgate}).`, conversationId);
     const nome = customerName ? `${String(customerName).split(' ')[0]}, ` : '';
 
@@ -4972,6 +5043,22 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     }
   }
 
+  // ── 7c. Trava de itens ─────────────────────────────────────────────────────
+  // Já pedimos a correção no laço. Se mesmo assim o texto afirma item que não
+  // está no cadastro, ele não sai.
+  if (corrigiuItens) {
+    const insistiu = await itensSemFonte(finalText);
+    if (insistiu.length) {
+      log.error('bot insistiu em item fora do cadastro — resposta substituida', { action: 'guard_itens', itens: insistiu });
+      if (!toolsUsadas.has('chamar_atendente')) {
+        await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId).neq('status', 'human');
+        avisarPendente(userId, customerName ?? '', `Perguntou de item que não está no cadastro: ${insistiu.join(', ')}.`, conversationId);
+      }
+      const nomeI = customerName ? `${String(customerName).split(' ')[0]}, ` : '';
+      finalText = `${nomeI}esse detalhe eu vou confirmar com a equipe pra não te passar informação errada. Enquanto isso, quer que eu te conte mais alguma coisa dele?`;
+    }
+  }
+
   // ── 7c. Trava de telefone ──────────────────────────────────────────────────
   // Digito trocado e o erro mais caro desta feature: o cliente liga pra empresa
   // errada, ou pro celular de um estranho que nunca ouviu falar da loja. Pedir
@@ -4998,7 +5085,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
     log.error('bot escreveu telefone fora do cadastro — resposta substituida', {
       action: 'guard_telefone', quantidade: naoCadastrados.length,
     });
-    await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId);
+    await supabase.from('conversations').update({ status: 'pending' }).eq('id', conversationId).neq('status', 'human');
     avisarPendente(userId, customerName ?? '', 'O bot tentou passar um telefone fora do cadastro.', conversationId);
     const nomeG = customerName ? `${String(customerName).split(' ')[0]}, ` : '';
     finalText = `${nomeG}deixa eu confirmar esse contato certinho com a equipe pra nao te passar numero errado. Ja te respondem por aqui. 😊`;
@@ -5027,6 +5114,17 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   const tokenPagina = canal === 'whatsapp' ? '' : String(
     (await supabase.rpc('get_meta_page_token', { p_user_id: userId, p_canal: canal })).data ?? '',
   );
+
+  // Alguém assumiu enquanto a resposta era escrita? Então ela não sai: a partir
+  // daqui quem fala é a pessoa. Com o bot seguindo em `pending` isso ficou
+  // comum, porque o aviso chega no celular do vendedor no meio da geração.
+  const { data: antes } = await supabase
+    .from('conversations').select('status, atendente').eq('id', conversationId).maybeSingle();
+  if (assumiramDurante(canal, antes)) {
+    log.info('assumida durante a geração — resposta descartada', { action: 'handoff', canal });
+    await liberarConversa();
+    return new Response('OK', { status: 200 });
+  }
 
   let sent = false;
   const enviados: Array<{ texto: string; wamid: string | null; ok: boolean }> = [];
@@ -5117,14 +5215,22 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   //
   // So mexe quando atendente e nulo: vendedor que assumiu de verdade tem que
   // continuar com a conversa.
+  //
+  // E so nos canais sociais. No WhatsApp o eco vem apenas do que a loja digita
+  // no celular, nunca do que o bot manda: ali 'human' e sempre gente, mesmo sem
+  // nome (o botao Assumir muda o status antes de perguntar quem e). Desfazer
+  // tirava a conversa do vendedor e o bot voltava a falar por cima dele.
   const { data: depois } = await supabase
     .from('conversations')
     .select('status, atendente')
     .eq('id', conversationId)
     .maybeSingle();
 
-  if (depois?.status === 'human' && !depois?.atendente) {
-    await supabase.from('conversations').update({ status: 'bot' }).eq('id', conversationId);
+  const voltaPara = statusDepoisDoEco(
+    canal, depois, conv.status === 'pending' || antes?.status === 'pending',
+  );
+  if (voltaPara) {
+    await supabase.from('conversations').update({ status: voltaPara }).eq('id', conversationId);
     log.info('status devolvido ao bot: o eco do proprio envio tinha marcado como humano', {
       action: 'send_final', canal,
     });

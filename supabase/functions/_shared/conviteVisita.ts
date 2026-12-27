@@ -53,7 +53,7 @@ export type CarroLoja = {
   vehicle_type?: string | null;
 };
 
-const semAcento = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+export const semAcento = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const daLoja = (msg: MsgConversa) => msg.role === 'bot' || msg.role === 'agent';
 const ehMidia = (texto: string) => /^\[(foto|v[íi]deo)\]/i.test(texto.trim());
 
@@ -71,7 +71,7 @@ const FEMININOS = new Set([
 ]);
 
 /** As palavras do modelo que o identificam numa conversa. ["onix"], ["grand","siena"]. */
-function chaveDoModelo(carro: CarroLoja): string[] {
+export function chaveDoModelo(carro: Pick<CarroLoja, 'brand' | 'model'>): string[] {
   const marca = semAcento(String(carro.brand ?? '').trim());
   const palavras = semAcento(String(carro.model ?? '').trim()).split(/\s+/).filter(Boolean);
   // Há quem cadastre "HONDA CIVIC" no campo modelo.
@@ -107,7 +107,7 @@ export function nomeDoCarro(carro: CarroLoja): { nome: string; artigo: 'o' | 'a'
 // ─── de qual carro a conversa falava ─────────────────────────────────────────
 
 /** "T-Cross", "T Cross" e "TCross" são o mesmo; "Gol" não casa com "Golf". */
-function citaModelo(textoNormal: string, chave: string[]): boolean {
+export function citaModelo(textoNormal: string, chave: string[]): boolean {
   if (!chave.length) return false;
   const miolo = chave
     .map((p) => p.split('-').map((x) => x.replace(/[^a-z0-9]/g, '')).filter(Boolean).join('[\\s-]?'))

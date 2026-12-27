@@ -1942,7 +1942,7 @@ export default function Conversations() {
    *
    * ── Encerrada não é conversa muda, e isso é de propósito ──────────────────
    *
-   * O bot fica mudo em `human` e `pending`. `closed` NÃO entra nessa lista: se
+   * O bot fica mudo só em `human`. `closed` NÃO entra nessa lista: se
    * o cliente escrever de novo, o webhook devolve a conversa pro bot e ela
    * reabre sozinha, como ticket de helpdesk.
    *
@@ -2788,7 +2788,7 @@ export default function Conversations() {
               {selectedConv.status === 'bot'
                 ? 'O bot está respondendo. Clique em "Assumir conversa" para intervir.'
                 : selectedConv.status === 'pending'
-                  ? '⚠️ Cliente aguardando atendimento — o bot está em silêncio. Assuma para responder ou devolva ao bot.'
+                  ? '⚠️ O bot chamou a equipe e continua respondendo. Clique em "Assumir conversa" para atender: aí ele para.'
                   : 'Conversa encerrada — saiu da caixa de entrada. Se o cliente escrever de novo, ela reabre sozinha e o bot atende.'}
             </div>
           )}
