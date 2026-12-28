@@ -1,6 +1,6 @@
 // node --experimental-strip-types supabase/functions/_shared/capi.test.ts
 import assert from 'node:assert/strict';
-import { classificarErro, ESPERA_BARRADA_MS, ESPERA_SEM_ACESSO_MS, ligarConversoes, montarEvento, pedirDataset, podeTentar } from './capi.ts';
+import { chaveDoDataset, classificarErro, corteDeValidade, ESPERA_BARRADA_MS, ESPERA_SEM_ACESSO_MS, ligarConversoes, montarEvento, pedirDataset, podeTentar } from './capi.ts';
 
 let casos = 0;
 async function caso(nome: string, fn: () => void | Promise<void>) { await fn(); casos++; console.log(`ok - ${nome}`); }
@@ -67,5 +67,16 @@ await caso('falha não apaga o dataset que já existia, e nunca religa', async (
 await caso('banco fora do ar não derruba a conexão do WhatsApp', async () => {
   const admin = { from: () => { throw new Error('fora'); } };
   assert.equal((await ligarConversoes(admin, { userId: 'u', wabaId: '1234567', token: 't' }, responde(200, '{"id":"55"}').f)).ok, true);
+});
+await caso('evento vence em 7 dias, com uma hora de folga', () => {
+  const agora = Date.parse('2026-01-10T12:00:00Z');
+  assert.equal(corteDeValidade(agora), '2026-01-03T13:00:00.000Z');
+});
+await caso('chave própria vale só no dataset dela, e some se o segredo não existir', () => {
+  const ler = (n: string) => (n === 'META_CAPI_TOKEN_DSC' ? ' chave ' : undefined);
+  assert.equal(chaveDoDataset('1796887088093428', ler), 'chave');
+  assert.equal(chaveDoDataset('55', ler), '');
+  assert.equal(chaveDoDataset(null, ler), '');
+  assert.equal(chaveDoDataset('1796887088093428', () => undefined), '');
 });
 console.log(`\n${casos} casos passaram`);

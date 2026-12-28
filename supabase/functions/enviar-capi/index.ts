@@ -13,15 +13,14 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { exigirAgendador } from '../_shared/autorizacao.ts';
 import {
-  classificarErro, GRAPH_CAPI, ligarConversoes, montarEvento, podeTentar, type Situacao,
+  chaveDoDataset, classificarErro, corteDeValidade, GRAPH_CAPI, ligarConversoes, montarEvento, podeTentar, type Situacao,
 } from '../_shared/capi.ts';
 
 const json = (d: unknown, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
 
-// Sem corte por idade do clique: com o ctwa_clid a Meta não limita a 7 dias (só
-// o caminho por dados pessoais, que não usamos). Carro usado leva semanas entre
-// o clique e a compra, e o corte antigo jogava fora justamente a venda.
+// Sem corte por idade do CLIQUE: carro usado leva semanas entre o clique e a
+// compra. O que vence é o evento, em 7 dias (ver VALIDADE_MS em _shared/capi.ts).
 
 const MAX_TENTATIVAS = 5;
 // Por loja e por rodada: uma loja com muita coisa parada não atrasa as outras.
@@ -38,17 +37,17 @@ interface Conta {
 Deno.serve(async (req) => {
   const negado = exigirAgendador(req, 'enviar-capi');
   if (negado) return negado;
-  // Código de teste da Meta (aba "Eventos de teste" do dataset).
-  //
-  // Quando presente, o evento aparece lá em segundos em vez de entrar nos
-  // dados reais. É o que permite provar que o circuito fechou sem esperar
-  // anúncio rodando e sem inventar uma venda no relatório da loja.
-  //
-  // O cron manda `{}`, então em produção isto nunca vai junto.
-  let testEventCode = '';
+  // O cron manda `{}`. À mão dá para mandar:
+  //   test_event_code  mostra o evento na aba "Eventos de teste". Ele TAMBÉM
+  //                    entra nos números da loja: a Meta não descarta.
+  //   agora            não espera o prazo de quem foi barrado
+  //   limite           quantos eventos no máximo, para conferir com um só
+  let testEventCode = '', tentarAgora = false, limite = Infinity;
   try {
     const corpo = await req.json();
     testEventCode = String(corpo?.test_event_code ?? '').trim();
+    tentarAgora = corpo?.agora === true;
+    if (Number(corpo?.limite) > 0) limite = Number(corpo.limite);
   } catch { /* corpo vazio ou inválido: segue como envio normal */ }
 
   const inicio = Date.now();
@@ -70,7 +69,8 @@ Deno.serve(async (req) => {
     return json({ error: falha.message }, 500);
   }
 
-  const contas = new Map<string, Conta>((linhas.data ?? []).map((c) => [String(c.waba_id), c as Conta]));
+  const contas = new Map<string, Conta>((linhas.data ?? []).map((c) =>
+    [String(c.waba_id), { ...c, ...(tentarAgora ? { verificado_em: null } : {}) } as Conta]));
   const suspensa = new Set<string>();
   const wabaDaLoja = new Map<string, string>();
   for (const l of lojas.data ?? []) {
@@ -119,11 +119,21 @@ Deno.serve(async (req) => {
     .filter((c) => pronta(c) && !suspensa.has(String(c.user_id)))
     .map((c) => String(c.user_id)))];
 
-  let lidos = 0, enviados = 0, erros = 0, pulados = 0;
+  let lidos = 0, enviados = 0, erros = 0, pulados = 0, tentados = 0;
   const saiu = new Set<string>();
 
   for (const userId of liberadas) {
     if (Date.now() - inicio > TEMPO_MAX_MS) break;
+
+    // Venceu: mandar seria recusa certa, e recusa conta contra o aplicativo.
+    const { error: erroVencidos } = await supabase.from('capi_events')
+      .update({ status: 'expirado', ultimo_erro: 'passou dos 7 dias que a Meta aceita' })
+      .eq('user_id', userId).eq('status', 'pendente').lt('event_time', corteDeValidade());
+    if (erroVencidos) {
+      console.error(`[capi] falha ao separar os vencidos de ${userId}:`, erroVencidos.message);
+      erros++;
+      continue;
+    }
 
     // Lê a fila inteira da loja, não só um lote: com duas contas de WhatsApp e
     // uma barrada, os eventos dela encheriam o lote e a outra nunca enviaria.
@@ -150,7 +160,7 @@ Deno.serve(async (req) => {
     let daLoja = 0;
 
     for (const ev of eventos ?? []) {
-      if (daLoja >= ENVIOS_POR_LOJA || Date.now() - inicio > TEMPO_MAX_MS) break;
+      if (daLoja >= ENVIOS_POR_LOJA || tentados >= limite || Date.now() - inicio > TEMPO_MAX_MS) break;
 
       const ref = ev.ad_referrals as unknown as Referral | null;
       const clid = ref?.ctwa_clid ?? null;
@@ -175,13 +185,13 @@ Deno.serve(async (req) => {
       // fila, sem gastar tentativa.
       const conta = contas.get(waba);
       if (!pronta(conta)) { pulados++; continue; }
-      const token = await pegarToken(userId);
+      const token = chaveDoDataset(conta.dataset_id, (n) => Deno.env.get(n)) || await pegarToken(userId);
       if (!token) { pulados++; continue; }
 
       const tentou = (campos: Record<string, unknown>) =>
         supabase.from('capi_events').update(campos).eq('id', ev.id);
 
-      daLoja++;
+      daLoja++; tentados++;
       try {
         const res = await fetch(`${GRAPH_CAPI}/${conta.dataset_id}/events`, {
           method: 'POST',
