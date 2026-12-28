@@ -1298,14 +1298,26 @@ export default function Conversations() {
     const timer = setTimeout(() => watchdog.abort(), 10_000);
     if (signal) signal.addEventListener('abort', () => watchdog.abort(), { once: true });
     try {
-      const { data, error } = await supabaseTyped
-        .from('conversations')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('last_message_at', { ascending: false })
-        .abortSignal(watchdog.signal);
-      if (signal?.aborted) return;
-      if (error) throw error;
+      // O Supabase entrega no máximo 1000 linhas por pedido: num pedido só, a
+      // loja com mais conversas que isso via a lista (e o contador) parar em
+      // 1000 e as mais antigas sumirem. Busca em páginas até vir uma
+      // incompleta; o `id` no desempate mantém a ordem estável entre elas.
+      const PAGINA = 1000;
+      const data: Conversation[] = [];
+      for (let de = 0; ; de += PAGINA) {
+        const { data: pagina, error } = await supabaseTyped
+          .from('conversations')
+          .select('*')
+          .eq('user_id', user.id)
+          .order('last_message_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(de, de + PAGINA - 1)
+          .abortSignal(watchdog.signal);
+        if (signal?.aborted) return;
+        if (error) throw error;
+        data.push(...((pagina ?? []) as unknown as Conversation[]));
+        if ((pagina ?? []).length < PAGINA) break;
+      }
       // Reaproveita cada conversa que não mudou. Com a lista nova inteira a
       // cada consulta, as ~1.400 linhas re-renderizavam toda vez — e o clique
       // que caía nesse meio tempo é o que parecia "engasgar".
