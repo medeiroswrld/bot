@@ -170,7 +170,7 @@ Falta resolver (2)
   Onix 2020 vendido sem valor de compra      [Informar]
 
 Lucro de dezembro
-R$ 11.000,00
+R$ 9.500,00
 
 [Fechar dezembro]                            Ver detalhes
 ```
@@ -187,7 +187,10 @@ R$ 11.000,00
 - O total que a Meta cobrou no mês entra no lucro **daquele mês**, sozinho. Esse dinheiro não volta, mesmo que o carro ainda não tenha sido vendido. Assim o total bate com a cobrança da Meta, e um mês fechado não muda depois.
 - Cada carro mostra a parte dele: o gasto de cada anúncio é dividido entre os clientes que ele trouxe no mês, e a parte de cada cliente entre os carros que ele viu. É **estimativa**, e a tela diz isso.
 - O que não dá para ligar a um carro aparece como "sem carro definido". A soma sempre bate com o total.
+- Em 28/12, só 87 dos 438 cliques eram de clientes com carro anotado. No começo, a maior parte vai aparecer como "sem carro definido".
 - Se a loja também lançou "Marketing" à mão, o sistema pergunta se é o mesmo gasto, para não contar duas vezes.
+
+**Valor de compra:** em 28/12, só 1 dos 147 carros tinha esse valor. Sem ele não há lucro. Por isso existe uma lista rápida para preencher todos de uma vez, com os vendidos no mês primeiro.
 
 ### Detalhes da conta
 
@@ -217,7 +220,7 @@ Dinheiro parado em estoque     410.000
 
 - O lucro conta os carros **vendidos no mês**: venda e receitas extras, menos a compra e todos os gastos daquele carro, mesmo de meses anteriores.
 - Compra e gastos de carro ainda não vendido não reduzem o lucro. Aparecem como dinheiro parado em estoque.
-- Despesa e imposto contam no **mês a que se referem**. O vencimento fica guardado à parte. Assim, o imposto de dezembro pago em janeiro reduz o lucro de dezembro.
+- Despesa e imposto contam no **mês a que se referem**. A data do lançamento continua sendo a do vencimento ou pagamento, e é ela que vale no Caixa. Assim, o imposto de dezembro pago em janeiro reduz o lucro de dezembro.
 - Antes de a guia chegar, o dono pode lançar um valor previsto, marcado como previsto. A guia real o substitui.
 - Carro sem valor de compra fica fora do lucro e aparece como pendência. Tratar como zero mostraria um lucro falso.
 - Entrada, parcela e financiamento de um carro são partes do preço de venda. Contam no Caixa, não somam de novo no lucro.
@@ -232,7 +235,7 @@ Dinheiro parado em estoque     410.000
 
 ## 5. Dados
 
-- **`financial_entries` ganha:** mês de referência, vencimento, situação (`para_conferir`, `confirmado`, `descartado`), marca de previsto, marca de "não é repetido" e ligação com a mensagem. Os lançamentos atuais entram como confirmados, com o mês da própria data.
+- **`financial_entries` ganha:** mês de referência, situação (`para_conferir`, `confirmado`, `descartado`), marca de previsto, marca de "não é repetido" e ligação com a mensagem. Os lançamentos atuais entram como confirmados, com o mês da própria data.
 - **Tabelas novas:** `financeiro_acesso`, `financeiro_sessoes`, `financeiro_autorizados`, `financeiro_mensagens`, `financeiro_fechamentos`, `carros_custo`.
 - **Bucket novo e privado:** `financeiro-comprovantes`.
 
