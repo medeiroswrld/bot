@@ -49,6 +49,7 @@ const TempoResposta        = lazy(() => import('./views/TempoResposta.jsx'));
 // Pergunta, uma semana antes, se a loja abre no feriado. Lazy: o calendário
 // só baixa depois que a tela já abriu.
 const AvisoFeriado         = lazy(() => import('./views/AvisoFeriado.jsx'));
+const AvisoCanal           = lazy(() => import('./views/AvisoCanal.jsx'));
 // Rota de RETORNO do Instagram: o navegador sai do CRM, autoriza no
 // instagram.com e volta aqui com o `code`. Precisa ser rota de verdade porque a
 // URI é registrada no painel da Meta e conferida por ela a cada conexão.
@@ -659,6 +660,8 @@ const AuthenticatedApp = () => {
         <Header onAbrirMenu={() => setMenuAberto(true)} />
         <AvisoTeste />
         <AvisoSuspensao />
+        {/* Canal (Instagram, WhatsApp, Messenger) que parou de entregar. */}
+        <Suspense fallback={null}><AvisoCanal /></Suspense>
         {/* Nem por cima da tela de bloqueio, nem disputando a tela com o tour
             de boas-vindas (que ainda não terminou quando tour_visto_em é nulo). */}
         {!trancado && companySettings?.tour_visto_em && (

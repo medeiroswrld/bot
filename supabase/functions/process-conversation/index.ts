@@ -5142,7 +5142,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
   }
 
   let sent = false;
-  const enviados: Array<{ texto: string; wamid: string | null; ok: boolean }> = [];
+  const enviados: Array<{ texto: string; wamid: string | null; ok: boolean; erro?: string }> = [];
 
   /** Grava um balao assim que ele sai, e corrige a linha se o eco chegou antes.
    *
@@ -5150,13 +5150,16 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
    *  linha ja existe com role 'agent', e aqui ela volta a ser 'bot' em vez de
    *  estourar o indice unico. Sem id (envio que falhou) nao da para casar nada,
    *  entao e insert simples. */
-  const gravarBalao = async (e: { texto: string; wamid: string | null; ok: boolean }) => {
+  const gravarBalao = async (e: { texto: string; wamid: string | null; ok: boolean; erro?: string }) => {
     const linha = {
       conversation_id: conversationId,
       role: 'bot',
       content: e.texto,
       wa_message_id: e.wamid,
       wa_status: e.ok ? 'sent' : 'failed',
+      // O motivo da recusa. Sem ele o "!" da conversa diz so "Falha no envio",
+      // e o aviso de canal desconectado nao tem como saber que foi o token.
+      wa_error: e.ok ? null : (e.erro ? e.erro.slice(0, 500) : null),
     };
     const { error } = e.wamid
       ? await supabase.from('messages').upsert(linha, { onConflict: 'wa_message_id' })
@@ -5176,7 +5179,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
 
     if (canal === 'whatsapp') {
       const r = await sendMessageComId(customerPhone, parte, phoneNumberId || undefined, waToken, log);
-      enviados.push({ texto: parte, wamid: r.wamid, ok: r.ok });
+      enviados.push({ texto: parte, wamid: r.wamid, ok: r.ok, erro: r.erro });
     } else {
       // Instagram e Messenger: outro endpoint, outro token (o da pagina) e o
       // remetente vai na URL. O destinatario e o PSID/IGSID.
@@ -5185,7 +5188,7 @@ serve((req) => withRequest(req, 'process-conversation', async (base, requestId) 
       // sendo nosso e descartar. Guardar so o do ultimo faria os anteriores
       // voltarem como se fossem do atendente, e a conversa iria pra 'humano'.
       const r = await enviarSocial(contaId, customerPhone, parte, tokenPagina, canal as 'instagram' | 'messenger');
-      enviados.push({ texto: parte, wamid: r.mid ?? null, ok: r.ok });
+      enviados.push({ texto: parte, wamid: r.mid ?? null, ok: r.ok, erro: r.erro });
       if (!r.ok) log.error('falha ao enviar no canal social', { action: 'send_final', canal, erro: r.erro, balao: i });
     }
 

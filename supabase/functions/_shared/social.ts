@@ -140,7 +140,11 @@ export async function enviarSocial(
     messaging_type: 'RESPONSE',
   });
 
-  let ultimoErro = '';
+  // Guarda o erro de CADA endereço tentado. Só o último escondia a causa: no
+  // Instagram o segundo endereço (graph.facebook.com) sempre responde "Cannot
+  // parse access token" para token de login do Instagram, e era esse ruído que
+  // sobrava no registro no lugar do motivo de verdade, dado pelo primeiro.
+  const erros: string[] = [];
   for (const host of hostsPara(canal)) {
     const res = await fetch(`${host}/${contaId}/messages`, {
       method: 'POST',
@@ -155,9 +159,9 @@ export async function enviarSocial(
       const j = await res.json().catch(() => ({})) as { message_id?: string };
       return { ok: true, mid: j?.message_id };
     }
-    ultimoErro = `HTTP ${res.status} em ${host}: ${(await res.text()).slice(0, 250)}`;
+    erros.push(`HTTP ${res.status} em ${host}: ${(await res.text()).slice(0, 250)}`);
   }
-  return { ok: false, erro: ultimoErro };
+  return { ok: false, erro: erros.join(' | ') };
 }
 
 /**
@@ -206,7 +210,7 @@ async function enviarAnexoSocial(
     messaging_type: 'RESPONSE',
   });
 
-  let ultimoErro = '';
+  const erros: string[] = [];  // ver enviarSocial
   for (const host of hostsPara(canal)) {
     const res = await fetch(`${host}/${contaId}/messages`, {
       method: 'POST',
@@ -220,9 +224,9 @@ async function enviarAnexoSocial(
       const j = await res.json().catch(() => ({})) as { message_id?: string };
       return { ok: true, mid: j?.message_id };
     }
-    ultimoErro = `HTTP ${res.status} em ${host}: ${(await res.text()).slice(0, 250)}`;
+    erros.push(`HTTP ${res.status} em ${host}: ${(await res.text()).slice(0, 250)}`);
   }
-  return { ok: false, erro: ultimoErro };
+  return { ok: false, erro: erros.join(' | ') };
 }
 
 export async function enviarImagemSocial(
