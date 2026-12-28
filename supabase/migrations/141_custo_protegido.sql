@@ -13,6 +13,8 @@
 -- Os lançamentos de compra e venda no caixa passam a nascer no banco, porque o
 -- navegador trancado não consegue gravar em `financial_entries`.
 --
+-- A opção da base de cálculo da nota passa a exigir o financeiro aberto (seção 7).
+--
 -- RODAR DEPOIS da 140. Numa transação só: ou entra inteira, ou não muda nada.
 -- Idempotente.
 -- ============================================================================
@@ -31,6 +33,9 @@ create table if not exists public.carros_custo (
   observacoes   text,
   atualizado_em timestamptz not null default now()
 );
+
+create index if not exists carros_custo_user_idx
+  on public.carros_custo (user_id);
 
 alter table public.carros_custo enable row level security;
 
@@ -99,12 +104,16 @@ begin
 end
 $$;
 
+-- A última condição acerta o `custo_informado` que ficou velho depois de uma
+-- volta atrás (fim do arquivo), sem custo para guardar.
 update public.cars c
    set custo_informado = exists (
          select 1 from public.carros_custo cc where cc.car_id = c.id and cc.valor > 0),
        purchase_price = null,
        purchase_notes = null
- where c.purchase_price is not null or c.purchase_notes is not null;
+ where c.purchase_price is not null or c.purchase_notes is not null
+    or (c.custo_informado and not exists (
+         select 1 from public.carros_custo cc where cc.car_id = c.id and cc.valor > 0));
 
 
 -- ── 4. O que chega em `cars` vai para a tabela trancada ─────────────────────
@@ -415,6 +424,37 @@ comment on view public.vendas_prontas_para_nf is
 
 revoke all on public.vendas_prontas_para_nf from anon;
 
+
+-- ── 7. A base de cálculo da nota só muda com o Financeiro aberto ────────────
+--
+-- Na opção "margem" a nota mostra venda menos compra. Sem esta trava, a equipe
+-- trocaria a opção e emitiria uma nota de teste para descobrir o custo. O insert
+-- também conta porque o login da loja consegue apagar e recriar a própria linha.
+create or replace function public.company_settings_guarda_base() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_antes text;
+begin
+  if tg_op = 'UPDATE' then
+    v_antes := old.nf_base_modo;
+  end if;
+
+  if new.nf_base_modo is distinct from v_antes and not public.financeiro_liberado() then
+    raise exception 'Para mudar como a base de cálculo é apurada, abra o Financeiro com a senha.';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.company_settings_guarda_base() from public, anon, authenticated;
+
+drop trigger if exists trg_company_settings_guarda_base on public.company_settings;
+create trigger trg_company_settings_guarda_base
+  before insert or update on public.company_settings
+  for each row
+  execute function public.company_settings_guarda_base();
+
 commit;
 
 
@@ -423,11 +463,17 @@ commit;
 -- Nesta ordem, numa transação. Sem os gatilhos, `cars` volta a guardar o custo.
 -- Os lançamentos já feitos no caixa continuam lá.
 --
+-- A coluna `cars.custo_informado` fica: ao salvar, a ficha manda o carro inteiro
+-- de volta, e sem a coluna toda aba já aberta passaria a dar erro. Se a 141 for
+-- aplicada de novo, a seção 3 acerta o que ficou velho nela.
+--
 --   begin;
 --   drop trigger if exists trg_cars_guarda_custo   on public.cars;
 --   drop trigger if exists trg_cars_lanca_no_caixa on public.cars;
+--   drop trigger if exists trg_company_settings_guarda_base on public.company_settings;
 --   drop function if exists public.cars_guarda_custo();
 --   drop function if exists public.cars_lanca_no_caixa();
+--   drop function if exists public.company_settings_guarda_base();
 --   update public.cars c
 --      set purchase_price = cc.valor, purchase_notes = cc.observacoes
 --     from public.carros_custo cc
@@ -436,7 +482,6 @@ commit;
 --   drop view if exists public.anuncio_desempenho;
 --   drop view if exists public.vendas_prontas_para_nf;
 --   drop table public.carros_custo;
---   alter table public.cars drop column custo_informado;
 --   -- Aqui, rodar de novo: as seções 7 e 8 da 139, o bloco da view na 112 e a
 --   -- seção 3 da 131 (sem ela a view da 112 fica aberta para todas as lojas).
 --   commit;

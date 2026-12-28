@@ -118,7 +118,7 @@ await db.exec(m064);
 await db.exec(m065);
 // As tabelas antigas o service_role já acessa na produção; as da 140 dependem
 // do grant dela.
-await db.exec(`grant all on public.financial_entries, public.recurring_expenses to service_role`);
+await db.exec(`grant all on public.financial_entries, public.recurring_expenses, public.company_settings to service_role`);
 // Idempotente: roda duas vezes.
 await db.exec(m140);
 await db.exec(m140);
@@ -679,6 +679,127 @@ await caso('erro do banco não mostra valor nem observação', async () => {
     assert.deepEqual(await tudo(), antes, `${nome}: carros_custo mudou`);
   }
   assert.deepEqual(vazou, []);
+});
+
+// ── A base de cálculo da nota ───────────────────────────────────────────────
+const BASE_TRANCADA = 'Para mudar como a base de cálculo é apurada, abra o Financeiro com a senha.';
+const baseDe = async (uid) => (await um(`select nf_base_modo b from public.company_settings where user_id = $1`, [uid])).b;
+const mudarBase = (valor) => q(`update public.company_settings set nf_base_modo = $1 returning nf_base_modo`, [valor]);
+
+await caso('base da nota trancada: não troca, nem apagando e recriando a linha', async () => {
+  await servidor(() => q(`update public.company_settings set nf_base_modo = 'reducao' where user_id = $1`, [A]));
+  assert.equal(await liberado(A, S1), false);
+  await sessao(A, S1, async () => {
+    for (const valor of ['margem', null])
+      await assert.rejects(mudarBase(valor), { message: BASE_TRANCADA }, `${valor}`);
+    await db.exec('begin');
+    try {
+      await q(`delete from public.company_settings`);
+      await db.exec('savepoint antes');
+      await assert.rejects(q(`insert into public.company_settings (user_id, nf_base_modo) values ($1, 'margem')`, [A]),
+        { message: BASE_TRANCADA });
+      await db.exec('rollback to antes');
+      // Sem a opção a linha volta a nascer, mas a troca continua barrada.
+      await q(`insert into public.company_settings (user_id) values ($1)`, [A]);
+      await assert.rejects(mudarBase('margem'), { message: BASE_TRANCADA });
+    } finally { await db.exec('rollback'); }
+  });
+  assert.equal(await baseDe(A), 'reducao');
+});
+
+await caso('base da nota trancada: o resto da tela salva, com ou sem a mesma opção junto', async () => {
+  await sessao(A, S1, async () => {
+    await q(`update public.company_settings set nf_ncm = '87032310', nf_cfop = '5102'`);
+    await q(`update public.company_settings set nf_cst = '20', nf_base_modo = 'reducao'`);
+  });
+  assert.deepEqual(await um(`select nf_ncm, nf_cfop, nf_cst, nf_base_modo from public.company_settings where user_id = $1`, [A]),
+    { nf_ncm: '87032310', nf_cfop: '5102', nf_cst: '20', nf_base_modo: 'reducao' });
+});
+
+await caso('base da nota: muda com o Financeiro aberto, na loja sem senha e pelo servidor', async () => {
+  await abrir();
+  assert.equal((await sessao(A, S1, () => mudarBase('margem')))[0].nf_base_modo, 'margem');
+  await trancar();
+  await sessao(B, SB, async () => {
+    await q(`insert into public.company_settings (user_id, nf_base_modo) values ($1, 'integral')`, [B]);
+    assert.equal((await mudarBase('margem'))[0].nf_base_modo, 'margem');
+  });
+  await servidor(() => q(`update public.company_settings set nf_base_modo = 'reducao'`));
+  assert.deepEqual([await baseDe(A), await baseDe(B)], ['reducao', 'reducao']);
+  assert.equal((await sessao(A, S1, () =>
+    um(`select has_function_privilege('public.company_settings_guarda_base()', 'execute') p`))).p, false);
+});
+
+await caso('voltar atrás como está escrito na 141, e aplicar a 141 de novo', async () => {
+  // O SQL sai dos próprios arquivos: se o comentário mudar, é o novo que roda.
+  const trecho = (sql, de, ate) => {
+    const inicio = sql.indexOf(de);
+    const fim = ate ? sql.indexOf(ate, inicio) : sql.length;
+    assert.ok(inicio >= 0 && fim > inicio, `não achei o bloco "${de}"`);
+    return sql.slice(inicio, fim);
+  };
+  const volta = trecho(m141, '-- ── Para voltar atrás').split('\n')
+    .filter((l) => l.startsWith('--   ')).map((l) => l.slice(5)).join('\n');
+  const [antes, depois, ...resto] = volta.split(/^-- Aqui, rodar de novo:(?:.*\n--)*.*\n/m);
+  assert.match(antes, /^begin;/);
+  assert.equal(depois?.trim(), 'commit;');
+  assert.equal(resto.length, 0);
+  const viewsAntigas = [
+    trecho(ler('139_funil_qualificado.sql'), '-- ── 7. Relatório por anúncio', '\ncommit;'),
+    trecho(ler('112_nf_campos_fiscais.sql'), '-- ── Quem está pronto para emitir'),
+    trecho(ler('131_fechar_portas_abertas.sql'), '-- ── 3. vendas_prontas_para_nf', '-- ── 4.'),
+  ];
+
+  const guardado = () => um(`select count(valor)::int custos, sum(valor)::float8 total,
+    count(observacoes)::int notas from public.carros_custo`);
+  const emCars = () => um(`select count(purchase_price)::int custos, sum(purchase_price)::float8 total,
+    count(purchase_notes)::int notas from public.cars`);
+  const original = await guardado();
+  assert.ok(original.custos > 1 && original.notas > 1, 'sem custo guardado este teste não prova nada');
+
+  await db.exec([antes, ...viewsAntigas, depois].join('\n'));
+
+  assert.deepEqual(await emCars(), original);
+  assert.equal((await um(`select to_regclass('public.carros_custo') t`)).t, null);
+  // Uma aba aberta desde antes manda o carro inteiro, com a coluna junto.
+  await editar(A, S1, CARRO_COM_CUSTO, 'custo_informado', true);
+  // As views antigas leem o custo de `cars`, e cada loja só vê o que é dela.
+  await sessao(A, S1, async () => {
+    assert.equal(Number((await um(`select margem from public.carro_desempenho where car_id = $1`, [CARRO_COM_CUSTO])).margem), 12000);
+    assert.equal((await um(`select tem_preco_compra t from public.vendas_prontas_para_nf where car_id = $1`, [CARRO_COM_CUSTO])).t, true);
+  });
+  await sessao(B, SB, async () => {
+    for (const v of ['anuncio_desempenho', 'carro_desempenho', 'vendas_prontas_para_nf'])
+      assert.equal((await q(`select 1 from public.${v} where user_id = $1`, [A])).length, 0, v);
+  });
+
+  // A trava da base de cálculo sai junto.
+  assert.equal((await sessao(A, S1, () => mudarBase('integral')))[0].nf_base_modo, 'integral');
+  assert.equal((await um(`select count(*)::int n from pg_proc where pronamespace = 'public'::regnamespace
+    and proname in ('cars_guarda_custo', 'cars_lanca_no_caixa', 'company_settings_guarda_base')`)).n, 0);
+
+  // Enquanto está sem a 141: um carro fica com a marca velha, sem custo, e outro
+  // nasce com custo.
+  const semMais = await cadastrar(A, S1, { purchase_price: null, custo_informado: true });
+  const novo = await cadastrar(A, S1, { purchase_price: 1000 });
+  assert.equal(Number(novo.purchase_price), 1000);
+
+  await db.exec(m141);
+  await db.exec(m141);
+  assert.deepEqual(await guardado(), { ...original, custos: original.custos + 1, total: original.total + 1000 });
+  assert.deepEqual(await emCars(), { custos: 0, total: null, notas: 0 });
+  assert.equal((await carro(semMais.id)).custo_informado, false);
+  assert.equal((await um(`select count(*)::int n from public.cars c where c.custo_informado is distinct from
+    exists (select 1 from public.carros_custo cc where cc.car_id = c.id and cc.valor > 0)`)).n, 0);
+  // E as trancas voltaram junto.
+  await sessao(A, S1, async () => {
+    assert.equal((await q('select * from public.carros_custo')).length, 0);
+    await assert.rejects(mudarBase('margem'), { message: BASE_TRANCADA });
+  });
+});
+
+await caso('carros_custo tem índice por loja', async () => {
+  assert.equal((await q(`select 1 from pg_indexes where tablename = 'carros_custo' and indexdef like '%(user_id)'`)).length, 1);
 });
 
 console.log(`\n${ok} casos ok${process.exitCode ? ' — COM FALHAS' : ''}`);

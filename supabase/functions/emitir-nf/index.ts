@@ -81,11 +81,15 @@ Deno.serve(async (req) => {
 
     // O custo mora em `carros_custo` (migração 141), que deixa
     // `cars.purchase_price` sempre nulo. Antes dela a tabela não existe e vale a
-    // coluna. Se a busca falhar depois dela, o preço fica vazio e a conferência
-    // abaixo recusa a emissão.
-    const { data: custo } = await admin
+    // coluna. Qualquer outra falha para aqui: seguir diria ao lojista que falta
+    // um valor de compra que ele já informou.
+    const { data: custo, error: erroCusto } = await admin
       .from('carros_custo').select('valor')
       .eq('car_id', carId).eq('user_id', user.id).maybeSingle();
+    if (erroCusto && erroCusto.code !== 'PGRST205' && erroCusto.code !== '42P01') {
+      console.error('[emitir-nf] erro ao ler o valor de compra:', erroCusto.code);
+      return json({ error: 'Não consegui ler o valor de compra agora. Tente de novo.' }, 503);
+    }
     const precoCompra = custo?.valor ?? carro.purchase_price;
 
     const { data: loja } = await admin

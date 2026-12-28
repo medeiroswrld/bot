@@ -298,3 +298,11 @@ drop policy if exists exige_financeiro on public.recurring_expenses;
 create policy exige_financeiro on public.recurring_expenses
   as restrictive for all to authenticated
   using ((select public.financeiro_liberado())) with check ((select public.financeiro_liberado()));
+
+
+-- ── Para voltar atrás ───────────────────────────────────────────────────────
+--
+-- Apagar a senha basta: loja sem senha funciona como antes da 140.
+--
+--   delete from public.financeiro_acesso;                        -- abre todas as lojas
+--   delete from public.financeiro_acesso where user_id = '...';  -- abre só uma

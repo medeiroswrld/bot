@@ -696,6 +696,8 @@ const Painel = ({ onSair }) => {
     setSalvandoId(loja.user_id);
     try {
       const r = await chamar({ acao: 'financeiro_definir_senha', user_id: loja.user_id });
+      // Uma admin-metrics antiga responde com as métricas à ação que não conhece.
+      if (!r?.senha) { setErro('Não consegui criar a senha. Tente de novo.'); return; }
       window.alert(`Senha do Financeiro: ${r.senha}. Passe só para o dono. Ela não aparece de novo.`);
     } catch (e) { setErro(e.message); }
     finally { setSalvandoId(null); }

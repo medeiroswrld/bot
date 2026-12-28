@@ -19,7 +19,7 @@ import { supabase } from '../lib/supabase.js';
 // e é deliberado.
 
 const NotaFiscal = () => {
-  const { user, companySettings, refreshCompanySettings } = useAppContext();
+  const { user, companySettings, refreshCompanySettings, tranca } = useAppContext();
 
   const [ie, setIe]         = useState('');
   const [serie, setSerie]   = useState('');
@@ -38,6 +38,9 @@ const NotaFiscal = () => {
   const ativo    = companySettings?.nf_ativo === true;
   const producao = companySettings?.nf_ambiente === 'producao';
   const temToken = companySettings?.nf_token_set === true;
+  // Pela base "margem" dá para descobrir o custo do carro. O banco também recusa.
+  const baseTrancada = tranca.temSenha && tranca.trancado;
+  const modoNaTela = baseTrancada ? (companySettings?.nf_base_modo ?? '') : modoBase;
 
   useEffect(() => {
     if (!companySettings) return;
@@ -80,7 +83,7 @@ const NotaFiscal = () => {
         // confundir "o contador disse 0%" com "ninguem preencheu".
         nf_icms_aliquota: aliquota === '' ? null : Number(aliquota),
         nf_icms_reducao_base: reducao === '' ? null : Number(reducao),
-        nf_base_modo: modoBase || null,
+        ...(baseTrancada ? {} : { nf_base_modo: modoBase || null }),
         nf_cfop_tributado: cfopTrib.trim() || null,
         nf_info_complementar: infoComp.trim() || null,
         nf_provedor: 'focus',
@@ -224,7 +227,7 @@ const NotaFiscal = () => {
 
             <div className="form-group">
               <label>Como a base de cálculo é apurada</label>
-              <select value={modoBase} onChange={(e) => setModoBase(e.target.value)}
+              <select value={modoNaTela} onChange={(e) => setModoBase(e.target.value)} disabled={baseTrancada}
                 style={{ width: '100%', padding: '0.65rem 1rem', borderRadius: 10,
                          border: '1px solid var(--border)', background: 'var(--card-bg)',
                          color: 'var(--text-primary)' }}>
@@ -234,13 +237,17 @@ const NotaFiscal = () => {
                 <option value="integral">Valor integral da venda</option>
               </select>
               <p style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: 4, lineHeight: 1.5 }}>
-                São mecanismos <strong>diferentes</strong>, e qual vale muda por estado e por
-                regime. Esta é a pergunta mais importante da lista — é ela que define sobre
-                quanto o imposto incide.
+                {baseTrancada ? 'Só quem tem a senha do Financeiro muda esta opção.' : (
+                  <>
+                    São mecanismos <strong>diferentes</strong>, e qual vale muda por estado e por
+                    regime. Esta é a pergunta mais importante da lista — é ela que define sobre
+                    quanto o imposto incide.
+                  </>
+                )}
               </p>
             </div>
 
-            {modoBase === 'reducao' && (
+            {modoNaTela === 'reducao' && (
               <div className="form-group" style={{ maxWidth: 220 }}>
                 <label>Redução da base (%)</label>
                 <input type="number" step="0.01" value={reducao}
