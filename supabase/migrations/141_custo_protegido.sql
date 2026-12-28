@@ -155,8 +155,17 @@ begin
   end if;
 
   if v_valor is distinct from v_atual.valor or v_obs is distinct from v_atual.observacoes then
+    -- Este gatilho roda como dono da tabela e antes da RLS: um erro no insert
+    -- abaixo mostraria a linha inteira, com o custo guardado, a quem chamou e no
+    -- log. Por isso a falta de id ou de loja para aqui, com mensagem fixa, e a
+    -- loja gravada é a que já estava.
+    if new.id is null or new.user_id is null then
+      raise exception 'Carro sem identificação ou sem loja: o custo não foi gravado.'
+        using errcode = '23502';
+    end if;
+
     insert into public.carros_custo (car_id, user_id, valor, observacoes)
-    values (new.id, new.user_id, v_valor, v_obs)
+    values (new.id, coalesce(v_atual.user_id, new.user_id), v_valor, v_obs)
     on conflict (car_id) do update
       set valor = excluded.valor, observacoes = excluded.observacoes, atualizado_em = now();
   end if;

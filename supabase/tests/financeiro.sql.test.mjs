@@ -649,4 +649,36 @@ await caso('a cópia para, sem mostrar valores, se o guardado não bate', async 
   }
 });
 
+await caso('erro do banco não mostra valor nem observação', async () => {
+  // O gatilho roda antes da RLS e como dono da tabela: um erro dentro dele
+  // imprime a linha inteira, para quem chamou e para o log.
+  const doVizinho = await cadastrar(B, SB, { purchase_price: 77123, purchase_notes: 'segredo de B' });
+  const outroDeA = await cadastrar(A, S1, { purchase_price: 66321, purchase_notes: 'segredo de A' });
+  assert.equal(await liberado(A, S1), false);
+  const tudo = () => q(`select * from public.carros_custo order by car_id`);
+  const antes = await tudo();
+  const semLoja = `update public.cars set user_id = null, purchase_notes = 'digitado' where id = $1`;
+  const trocaId = `update public.cars set id = $2, user_id = null, purchase_notes = 'digitado' where id = $1`;
+  const tentativas = {
+    'sem loja, carro com custo': [semLoja, [CARRO_COM_CUSTO]],
+    'sem loja, valor digitado': [
+      `update public.cars set user_id = null, purchase_price = 54987 where id = $1`, [CARRO_SEM_CUSTO]],
+    'id de outro carro da loja': [trocaId, [CARRO_COM_CUSTO, outroDeA.id]],
+    'id de carro de outra loja': [trocaId, [CARRO_COM_CUSTO, doVizinho.id]],
+    'insert sem loja': [
+      `insert into public.cars (user_id, brand, year, price, purchase_price, purchase_notes)
+       values (null, 'X', 2000, 1, 54987, 'digitado')`, []],
+  };
+  const vazou = [];
+  for (const [nome, [sql, params]] of Object.entries(tentativas)) {
+    let erro;
+    try { await sessao(A, S1, () => db.query(sql, params)); } catch (e) { erro = e; }
+    assert.ok(erro, `${nome}: a gravação tinha de falhar`);
+    const texto = [erro.message, erro.detail, erro.hint, erro.where].join('\n');
+    if (/48000|comprado do vizinho|77123|66321|segredo|54987|digitado/.test(texto)) vazou.push(nome);
+    assert.deepEqual(await tudo(), antes, `${nome}: carros_custo mudou`);
+  }
+  assert.deepEqual(vazou, []);
+});
+
 console.log(`\n${ok} casos ok${process.exitCode ? ' — COM FALHAS' : ''}`);
