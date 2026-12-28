@@ -107,9 +107,9 @@ caso('retorno: com o Financeiro trancado não há lucro nem prejuízo na tela', 
     const nota = 'só com o Financeiro aberto';
     const vendas = [{ car_id: 'c1', valor: 50000 }];
     // Mesmo que um custo sobre na memória, ele não vira lucro.
-    const r = retorno(painel({ gasto: 500, vendas: 1, faturamento: 50000 }, vendas), new Map([['c1', 42000]]), true);
+    const r = retorno(painel({ gasto: 500, vendas: 1, faturamento: 50000 }, vendas), new Map([['c1', 42000]]), nota);
     assert.deepEqual(r, { faturamento: 50000, lucro: null, roas: 100, nota });
-    const semVenda = retorno(painel({ gasto: 500 }), new Map(), true);
+    const semVenda = retorno(painel({ gasto: 500 }), new Map(), nota);
     assert.deepEqual([semVenda.lucro, semVenda.roas, semVenda.nota], [null, 0, nota]);
 });
 

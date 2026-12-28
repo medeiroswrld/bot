@@ -5,7 +5,7 @@ import {
   limiteLocal, camposDeCusto, estadoDaResposta, estadoDoErro, fechar, visaoDaTranca,
   relogioValendo, ultimaRenovacaoDe, ESTADO_INICIAL,
   SEM_CONEXAO, telaDoPortao, mantemSenha, conferirSenhasNovas, semCusto, temCusto, pedeCustoNaVenda,
-  desempenhoSemCusto,
+  desempenhoSemCusto, notaSemLucro,
   viuOCusto, deveCompletarCusto, edicaoVista, digitouCusto, edicaoSemVer,
 } from './trancaFinanceiro.js';
 
@@ -197,6 +197,15 @@ caso('relatório por carro pedido trancado não guarda margem nem custo', () => 
     desempenhoSemCusto({ car_id: 'c', price: 9, purchase_price: 5, margem: 4 }),
     { car_id: 'c', price: 9, purchase_price: null, margem: null },
   );
+});
+
+caso('por que o lucro não aparece: trancado por senha, ou ainda não se sabe', () => {
+  const nota = (estado) => notaSemLucro(visaoDaTranca({ ...ESTADO_INICIAL, carregando: false, ...estado }));
+  assert.equal(nota({ aberto: true }), ''); // loja sem senha
+  assert.equal(nota({ temSenha: true, aberto: true }), '');
+  assert.equal(nota({ temSenha: true }), 'só com o Financeiro aberto');
+  assert.equal(nota({ erro: true }), 'ainda não carregou');
+  assert.equal(notaSemLucro(visaoDaTranca(ESTADO_INICIAL)), 'ainda não carregou');
 });
 
 caso('a ficha só viu o custo se foi preenchida aberta e com ele carregado', () => {

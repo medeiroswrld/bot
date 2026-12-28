@@ -2200,6 +2200,7 @@ export const AppProvider = ({ children }) => {
     soldCars: vendidosComCusto,   // Sobrescreve data.soldCars (Supabase)
     custos,
     tranca,
+    estaTrancado,
     abrirFinanceiro,
     trancarFinanceiro,
     usouFinanceiro,

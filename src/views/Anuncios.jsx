@@ -6,7 +6,7 @@ import { useDinheiro } from '../lib/useDinheiro.js';
 import { hojeNoFuso } from '../lib/feriados.js';
 import { mensagemDoErro, situacaoParaLoja } from '../lib/conversoes.js';
 import { PERIODOS, indicadores, intervalo, porCampanha } from '../lib/anuncios.js';
-import { desempenhoSemCusto } from '../lib/trancaFinanceiro.js';
+import { desempenhoSemCusto, notaSemLucro } from '../lib/trancaFinanceiro.js';
 import { CartoesDosAnuncios, FunilDosAnuncios, GastoELeads } from './AnunciosResumo.jsx';
 import DesempenhoCarros from './DesempenhoCarros.jsx';
 import ResolverVendas from './ResolverVendas.jsx';
@@ -69,7 +69,7 @@ function EnvioParaMeta() {
 
 export default function Anuncios() {
     const fmt = useFormatos();
-    const { recarregarDados, tranca } = useAppContext();
+    const { recarregarDados, tranca, estaTrancado } = useAppContext();
     const { trancado } = tranca;
     const [periodo, setPeriodo] = useState('30');
     const [versao, setVersao] = useState(0);
@@ -108,10 +108,12 @@ export default function Anuncios() {
             // Resposta pedida antes de abrir ou trancar é descartada.
             if (!vivo) return;
             const linhas = error ? null : data ?? [];
-            setCarros(trancado && linhas ? linhas.map(desempenhoSemCusto) : linhas);
+            // Trancou agora e esta resposta chegou antes de o React cancelar o
+            // pedido: só a pergunta direta sabe.
+            setCarros((trancado || estaTrancado()) && linhas ? linhas.map(desempenhoSemCusto) : linhas);
         });
         return () => { vivo = false; };
-    }, [versao, trancado]);
+    }, [versao, trancado, estaTrancado]);
 
     const trocarPeriodo = (id) => { if (id !== periodo) { setPeriodo(id); setBuscando(true); } };
 
@@ -205,7 +207,7 @@ export default function Anuncios() {
             {erro && <p className="card valor-ruim" role="alert">Não consegui atualizar: {erro}</p>}
 
             <div className={`anuncios-corpo ${buscando ? 'buscando' : ''}`} aria-busy={buscando}>
-                <CartoesDosAnuncios painel={painel} custos={custos} trancado={trancado} fmt={fmt} />
+                <CartoesDosAnuncios painel={painel} custos={custos} semLucro={notaSemLucro(tranca)} fmt={fmt} />
 
                 {pendentes > 0 && (
                     <div className="anuncios-faixa">

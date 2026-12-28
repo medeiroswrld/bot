@@ -426,7 +426,7 @@ Cada passo em produção precisa do ok do João na hora. Ordem ajustada pela rev
 
 - [ ] **Step 3: Publicar `emitir-nf` e `admin-metrics`.** Tudo continua como hoje.
 
-- [ ] **Step 4: Aplicar 140, 141 e 143, nesta ordem e em seguida,** com `set lock_timeout = '5s'`. Sem senha definida, nada tranca. Conferir: mesma quantidade e soma em `carros_custo`; nenhum `purchase_price` ou `purchase_notes` preenchido em `cars`; `custo_informado` igual à contagem de `valor > 0`. Daqui até o Step 6 o CRM antigo mostra o valor de compra vazio, e uma observação digitada nele substitui a guardada: fazer em seguida, fora do horário de movimento.
+- [ ] **Step 4: Aplicar 140, 141 e 143, nesta ordem e em seguida,** com `set lock_timeout = '5s'`. Sem senha definida, nada tranca. Conferir: mesma quantidade e soma em `carros_custo`; nenhum `purchase_price` ou `purchase_notes` preenchido em `cars`; `custo_informado` igual à contagem de `valor > 0`. Daqui até o Step 6 o CRM antigo mostra o valor de compra vazio, e um valor de compra ou uma observação digitados nele substituem os guardados (a janela de venda e a "Quem comprou?" pedem o valor em todo carro): fazer em seguida, fora do horário de movimento. Se a 141 ou a 142 rodar de novo, rodar a 143 outra vez.
 
 - [ ] **Step 5: Conferir no navegador, local,** com uma conta de teste indicada pelo João e uma senha criada no `/admin`, em tela de computador e de celular:
   - loja sem senha, e loja com verificação em duas etapas: os custos aparecem depois do login;

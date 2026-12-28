@@ -72,6 +72,13 @@ export const pedeCustoNaVenda = (carro) => !carro?.custo_informado && !(Number(c
 // trancar vai depois da tela, ou não chegou), então os valores saem aqui também.
 export const desempenhoSemCusto = (linha) => ({ ...linha, purchase_price: null, margem: null });
 
+// Por que o lucro não aparece agora; vazio quando pode aparecer. Sem saber se a
+// loja tem senha (carregando, ou a leitura falhou), não manda abrir o Financeiro.
+export const notaSemLucro = (tranca) => {
+  if (!tranca.trancado) return '';
+  return tranca.temSenha ? 'só com o Financeiro aberto' : 'ainda não carregou';
+};
+
 // Para o banco, zero ou menos é "apague", então vale como o campo vazio.
 // `aberto` só pode ser verdadeiro quando quem salva viu o valor guardado.
 export function custoParaGravar(valor, aberto) {

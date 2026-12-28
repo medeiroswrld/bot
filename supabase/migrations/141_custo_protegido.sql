@@ -465,7 +465,8 @@ commit;
 --
 -- A coluna `cars.custo_informado` fica: ao salvar, a ficha manda o carro inteiro
 -- de volta, e sem a coluna toda aba já aberta passaria a dar erro. Se a 141 for
--- aplicada de novo, a seção 3 acerta o que ficou velho nela.
+-- aplicada de novo, a seção 3 acerta o que ficou velho nela, e a 143 tem de rodar
+-- logo depois: a volta deixa a ligar_venda da 142, que troca o custo guardado.
 --
 --   begin;
 --   drop trigger if exists trg_cars_guarda_custo   on public.cars;

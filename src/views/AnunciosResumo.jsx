@@ -14,11 +14,14 @@ const Numero = ({ nome, valor, nota, tom }) => (
 
 const plural = (n, um, varios) => `${n.toLocaleString('pt-BR')} ${n === 1 ? um : varios}`;
 
-/** Os oito cartões do topo. `custos`: Map de car_id para o valor de compra. */
-export function CartoesDosAnuncios({ painel, custos, trancado, fmt }) {
+/**
+ * Os oito cartões do topo. `custos`: Map de car_id para o valor de compra.
+ * `semLucro`: por que o lucro não pode aparecer agora, ou vazio.
+ */
+export function CartoesDosAnuncios({ painel, custos, semLucro, fmt }) {
     const t = painel.total;
     const i = indicadores(t);
-    const r = retorno(painel, custos, trancado);
+    const r = retorno(painel, custos, semLucro);
     const semGasto = t.leads - t.pagos.leads;
 
     return (

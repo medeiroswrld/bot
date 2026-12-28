@@ -121,12 +121,12 @@ export function etapasDoFunil(t) {
 
 /**
  * Faturamento, lucro e ROAS do período. `custos`: Map de car_id para quanto a
- * loja pagou no carro. `nota` explica em poucas palavras o que falta. Com o
- * Financeiro trancado não há lucro nem prejuízo, mesmo que sobre um custo na
- * memória.
+ * loja pagou no carro. `nota` explica em poucas palavras o que falta. Com
+ * `semLucro` (Financeiro trancado) não há lucro nem prejuízo, mesmo que sobre um
+ * custo na memória: ele é a nota.
  */
-export function retorno(painel, custos, trancado = false) {
-    if (trancado) return { ...retorno(painel, new Map()), lucro: null, nota: 'só com o Financeiro aberto' };
+export function retorno(painel, custos, semLucro = '') {
+    if (semLucro) return { ...retorno(painel, new Map()), lucro: null, nota: semLucro };
 
     const { total, vendas } = painel;
     const faturamento = Number(total.faturamento) || 0;
