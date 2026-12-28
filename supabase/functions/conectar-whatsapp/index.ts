@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { buildCors } from '../_shared/cors.ts';
 import { exigeMfa } from '../_shared/exigeMfa.ts';
+import { ligarConversoes } from '../_shared/capi.ts';
 import { ID_META, numeroEstaNaWaba, numeroEhDeOutraLoja, entraComoPrincipal } from './posse.ts';
 
 // Embedded Signup — recebe o resultado do fluxo da Meta e conecta o WhatsApp
@@ -110,6 +111,13 @@ serve(async (req) => {
         }
       } else {
         marcar('cancelar a assinatura do webhook', true, 'pulado — outro numero ainda usa esta WABA');
+      }
+
+      // Sem número nesta WABA, o envio de conversões dela perde o sentido.
+      if (!irmaos && numero.waba_id) {
+        const { error: capiErr } = await admin.from('capi_contas').delete()
+          .eq('waba_id', numero.waba_id).eq('user_id', user.id);
+        if (capiErr) console.warn('[conectar] não removi a conta de conversões:', capiErr.message);
       }
 
       const { error: delErr } = await admin
@@ -367,6 +375,13 @@ serve(async (req) => {
       return json({ error: 'Token guardado, mas falhei ao salvar os identificadores da conta.', etapas }, 500);
     }
     marcar('salvar números da conta', true);
+
+    // 8. Conversões dos anúncios, com a mesma autorização. NÃO aborta: o
+    //    WhatsApp já está funcionando, e o enviar-capi tenta de novo sozinho.
+    const conversoes = await ligarConversoes(admin, { userId: user.id, wabaId, token: accessToken });
+    if (!conversoes.ok) console.warn(`[conectar] conversões ainda não ligadas (${conversoes.situacao}): ${conversoes.detalhe}`);
+    marcar('ligar as conversões dos anúncios', true,
+      conversoes.ok ? undefined : 'ainda não liberado pela Meta, o sistema tenta de novo sozinho');
 
     // O token nunca volta na resposta.
     return json({ success: true, phone_number_id: phoneId, waba_id: wabaId, etapas });

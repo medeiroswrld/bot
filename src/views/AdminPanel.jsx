@@ -4,6 +4,7 @@ import {
   CheckCircle2, Clock, Lock, Mail,
 } from 'lucide-react';
 import { supabaseAdmin } from '../lib/supabaseAdmin.js';
+import { situacaoParaAdmin } from '../lib/conversoes.js';
 import { precisaDesafio, responderDesafio } from '../lib/doisFatores.js';
 
 // Painel do dono do sistema. App à parte: não passa pelo AppProvider nem pelo
@@ -589,34 +590,33 @@ const Painel = ({ onSair }) => {
     }
   };
 
-  // Integração de anúncios da loja. O dataset é de quem gerencia o anúncio —
-  // hoje a Amply — então quem define é o administrador, não o lojista.
-  const configurarCapi = async (loja) => {
-    const valor = window.prompt(
-      `Dataset da Meta para ${loja.empresa || loja.email}.\n\n` +
-      'É o ID do dataset no Gerenciador de Eventos, que recebe as conversões.\n' +
-      'Deixe em branco para desligar a devolução.',
-      loja.capi_dataset_id || '',
-    );
-    if (valor === null) return;   // cancelou
-
-    const dataset = valor.trim();
+  // Conversões da Meta. O dataset vem sozinho da conta do WhatsApp da loja, então
+  // aqui só se liga, desliga ou manda tentar de novo.
+  const alternarConversoes = async (loja) => {
+    const ligar = loja.conversoes.ligado === false;
+    if (!window.confirm(ligar
+      ? `Ligar o envio de conversões de ${loja.empresa || loja.email}?`
+      : `Desligar o envio de conversões de ${loja.empresa || loja.email}?\n\nA Meta deixa de saber quais cliques viraram venda. Os eventos ficam guardados.`)) return;
     setSalvandoId(loja.user_id);
     try {
-      await chamar({
-        acao: 'capi',
-        user_id: loja.user_id,
-        capi_dataset_id: dataset || null,
-        capi_enabled: Boolean(dataset),
-      });
+      await chamar({ acao: 'capi_ligar', user_id: loja.user_id, ligado: ligar });
       await buscar();
-    } catch (e) {
-      setErro(e.message);
-    } finally {
-      setSalvandoId(null);
-    }
+    } catch (e) { setErro(e.message); }
+    finally { setSalvandoId(null); }
   };
 
+  const verificarConversoes = async (loja) => {
+    setSalvandoId(loja.user_id);
+    try {
+      const r = await chamar({ acao: 'capi_verificar', user_id: loja.user_id });
+      const falha = (r?.contas ?? []).find((c) => c.situacao !== 'ok');
+      await buscar();
+      window.alert(falha
+        ? `${situacaoParaAdmin({ ...falha, ligado: true }).titulo}\n\nResposta da Meta: ${falha.detalhe || 'sem detalhe'}`
+        : 'A Meta aceitou a conexão. Os eventos da fila saem em até 10 minutos.');
+    } catch (e) { setErro(e.message); }
+    finally { setSalvandoId(null); }
+  };
 
   const alternarSuspensao = async (loja) => {
     const suspendendo = !loja.suspenso;
@@ -738,6 +738,27 @@ const Painel = ({ onSair }) => {
           <AlertCircle size={16} /> {erro}
         </div>
       )}
+
+      {(() => {
+        // A recusa da Meta passou três meses sem ninguém ver. Aqui ela aparece
+        // sozinha, com o tamanho do que está parado.
+        const barradas = (dados?.lojas ?? []).filter((l) => situacaoParaAdmin(l.conversoes).tom === 'barrado');
+        if (!barradas.length) return null;
+        const parados = barradas.reduce((t, l) => t + num(l.conversoes.na_fila), 0);
+        const doApp = barradas.some((l) => l.conversoes.situacao === 'app_sem_acesso');
+        return (
+          <div role="status" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '10px 14px', borderRadius: 8, background: '#271707', color: '#fcd34d', fontSize: '0.84rem', lineHeight: 1.5, marginBottom: 16 }}>
+            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 3 }} />
+            <span>
+              A Meta está recusando as conversões de {barradas.length === 1 ? '1 loja' : `${barradas.length} lojas`}
+              {parados ? `, com ${parados} evento(s) guardado(s)` : ''}.{' '}
+              {doApp
+                ? 'Falta liberar o aplicativo da Amply em "Permissões e recursos", no painel da Meta. Depois disso eles saem sozinhos.'
+                : 'A loja precisa conectar o WhatsApp de novo para autorizar o envio.'}
+            </span>
+          </div>
+        );
+      })()}
 
       {carregando ? (
         <div style={{ display: 'flex', justifyContent: 'center', padding: 70 }}>
@@ -929,21 +950,43 @@ const Painel = ({ onSair }) => {
                               {rotulo}
                             </button>
                           ))}
-                          <button type="button" onClick={() => configurarCapi(l)}
-                            disabled={salvandoId === l.user_id}
-                            title={l.capi_enabled
-                              ? `Conversões indo pro dataset ${l.capi_dataset_id}. Clique pra trocar ou desligar.`
-                              : 'Sem devolução de conversão pra Meta. Clique pra configurar o dataset.'}
-                            style={{
-                              padding: '2px 8px', borderRadius: 999, cursor: 'pointer',
-                              fontSize: '0.68rem', fontWeight: 600,
-                              border: `1px solid ${l.capi_enabled ? '#134e4a' : '#3f3f46'}`,
-                              background: l.capi_enabled ? '#0c2624' : '#18181b',
-                              color: l.capi_enabled ? '#5eead4' : '#52525b',
-                              textDecoration: l.capi_enabled ? 'none' : 'line-through',
-                            }}>
-                            anúncios
-                          </button>
+                          {(() => {
+                            // Sem WhatsApp conectado não há o que ligar. Riscado
+                            // quer dizer só "desligado".
+                            if (!l.conversoes) return null;
+                            const s = situacaoParaAdmin(l.conversoes);
+                            const [borda, fundo, texto] = {
+                              ok:        ['#134e4a', '#0c2624', '#5eead4'],
+                              espera:    ['#3f3f46', '#18181b', '#a1a1aa'],
+                              barrado:   ['#78350f', '#271707', '#fcd34d'],
+                              desligado: ['#3f3f46', '#18181b', '#71717a'],
+                            }[s.tom];
+                            const pilula = {
+                              padding: '2px 8px', borderRadius: 999, fontSize: '0.68rem', fontWeight: 600,
+                              border: `1px solid ${borda}`, background: fundo, color: texto,
+                            };
+                            return (
+                              <>
+                                <button type="button" onClick={() => alternarConversoes(l)}
+                                  disabled={salvandoId === l.user_id}
+                                  title={s.titulo}
+                                  style={{
+                                    ...pilula, cursor: 'pointer',
+                                    textDecoration: s.tom === 'desligado' ? 'line-through' : 'none',
+                                  }}>
+                                  anúncios
+                                </button>
+                                {['barrado', 'espera'].includes(s.tom) && (
+                                  <button type="button" onClick={() => verificarConversoes(l)}
+                                    disabled={salvandoId === l.user_id}
+                                    title={`${s.titulo} Clique para tentar agora.`}
+                                    style={{ ...pilula, cursor: 'pointer' }}>
+                                    tentar agora
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()}
                           {(() => {
                             // Estado da cobranca no cartao, ao lado do plano.
                             // 'isento' aparece discreto de proposito: e o normal

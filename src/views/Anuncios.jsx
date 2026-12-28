@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, CheckCircle2, Clock, AlertCircle, Hourglass, Loader2 } from 'lucide-react';
+import { Megaphone, CheckCircle2, Clock, AlertCircle, Loader2 } from 'lucide-react';
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
+import { mensagemDoErro, situacaoParaLoja } from '../lib/conversoes.js';
 
 // Painel de anúncios.
 //
@@ -24,8 +25,13 @@ const ROTULO_EVENTO = {
 const ROTULO_STATUS = {
     enviado:  { texto: 'Enviados',  cor: '#059669', bg: '#ecfdf5', Icone: CheckCircle2 },
     pendente: { texto: 'Na fila',   cor: '#b45309', bg: '#fef3c7', Icone: Clock },
-    expirado: { texto: 'Expirados', cor: '#64748b', bg: '#f1f5f9', Icone: Hourglass },
     erro:     { texto: 'Com erro',  cor: '#dc2626', bg: '#fef2f2', Icone: AlertCircle },
+};
+
+const TOM = {
+    ok:     { cor: '#047857', bg: '#ecfdf5' },
+    espera: { cor: '#92400e', bg: '#fef3c7' },
+    acao:   { cor: '#b91c1c', bg: '#fef2f2' },
 };
 
 const Cartao = ({ status, quantidade }) => {
@@ -53,15 +59,17 @@ export default function Anuncios() {
     const [anuncios, setAnuncios]     = useState([]);
     const [fila, setFila]             = useState({});
     const [erros, setErros]           = useState([]);
+    const [situacao, setSituacao]     = useState(null);
     const [erroTela, setErroTela]     = useState('');
 
     useEffect(() => {
         let vivo = true;
 
         (async () => {
-            const [desempenho, eventos] = await Promise.all([
+            const [desempenho, eventos, contas] = await Promise.all([
                 supabase.from('anuncio_desempenho').select('*').order('vendas', { ascending: false }),
                 supabase.from('capi_events').select('status, event_name, ultimo_erro, created_at'),
+                supabase.from('capi_contas').select('ligado, situacao, ultimo_envio_em'),
             ]);
 
             if (!vivo) return;
@@ -75,6 +83,8 @@ export default function Anuncios() {
             }
 
             setAnuncios(desempenho.data ?? []);
+            // Sem a 138 a tabela não existe: some o aviso, o resto segue.
+            setSituacao(situacaoParaLoja(contas.data));
 
             const contagem = {};
             for (const e of eventos.data ?? []) {
@@ -131,19 +141,19 @@ export default function Anuncios() {
                 <p style={{ fontSize: '0.8rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '0.85rem' }}>
                     Conversões devolvidas para a Meta
                 </p>
+                {situacao && (
+                    <p role="status" style={{
+                        fontSize: '0.82rem', lineHeight: 1.5, padding: '0.65rem 0.85rem', borderRadius: 10,
+                        marginBottom: '0.85rem', color: TOM[situacao.tom].cor, background: TOM[situacao.tom].bg,
+                    }}>
+                        {situacao.texto}
+                    </p>
+                )}
                 <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                    {['enviado', 'pendente', 'expirado', 'erro'].map(s => (
+                    {['enviado', 'pendente', 'erro'].map(s => (
                         <Cartao key={s} status={s} quantidade={fila[s] ?? 0} />
                     ))}
                 </div>
-
-                {(fila.expirado ?? 0) > 0 && (
-                    <p className="text-muted" style={{ fontSize: '0.78rem', marginTop: '0.85rem', lineHeight: 1.5 }}>
-                        Expirado quer dizer que a venda aconteceu mais de 7 dias depois do clique.
-                        A Meta descarta esses — é o limite dela, não uma falha nossa. Continua valendo
-                        como informação de origem aqui dentro.
-                    </p>
-                )}
 
                 {erros.length > 0 && (
                     <div style={{ marginTop: '0.9rem', padding: '0.75rem 0.9rem', background: '#fef2f2', borderRadius: 10 }}>
@@ -152,7 +162,7 @@ export default function Anuncios() {
                         </p>
                         {erros.map((e, i) => (
                             <p key={i} style={{ fontSize: '0.72rem', color: '#991b1b', fontFamily: 'monospace', wordBreak: 'break-word', marginBottom: '0.2rem' }}>
-                                {ROTULO_EVENTO[e.event_name] ?? e.event_name}: {e.ultimo_erro}
+                                {ROTULO_EVENTO[e.event_name] ?? e.event_name}: {mensagemDoErro(e.ultimo_erro)}
                             </p>
                         ))}
                     </div>

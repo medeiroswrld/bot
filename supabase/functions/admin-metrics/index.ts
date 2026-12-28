@@ -7,6 +7,7 @@
 // service_role só aqui dentro.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { exigeMfa } from '../_shared/exigeMfa.ts';
+import { ligarConversoes } from '../_shared/capi.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -88,38 +89,35 @@ Deno.serve(async (req) => {
     return json({ ok: true });
   }
 
-  // ── Integração de anúncios (CAPI) ──────────────────────────────────────────
-  // Dataset e liga/desliga. Protegidos por trigger no banco junto com o plano:
-  // se a loja pudesse escolher o dataset, apontaria as conversões pro dataset
-  // de terceiro. Quem gerencia o anúncio é quem define isto.
-  if (acao === 'capi') {
-    const { user_id, capi_dataset_id, capi_enabled } = body as {
-      user_id?: string; capi_dataset_id?: string | null; capi_enabled?: boolean;
-    };
-    if (!user_id) return json({ error: 'user_id obrigatório' }, 400);
-
-    const dataset = capi_dataset_id === undefined
-      ? undefined
-      : (String(capi_dataset_id ?? '').trim() || null);
-
-    // Ligar sem dataset não faz nada além de encher a fila de evento que nunca
-    // sai. Melhor recusar do que deixar o administrador achando que ligou.
-    if (capi_enabled === true && dataset === null) {
-      return json({ error: 'Informe o dataset antes de ligar a integração.' }, 400);
-    }
-
-    const { error } = await admin
-      .from('company_settings')
-      .update({
-        ...(dataset !== undefined ? { capi_dataset_id: dataset } : {}),
-        ...(capi_enabled !== undefined ? { capi_enabled: capi_enabled === true } : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('user_id', user_id);
-
+  // ── Conversões da Meta ─────────────────────────────────────────────────────
+  // Liga/desliga a loja inteira. O dataset ela não precisa informar: vem da
+  // própria conta do WhatsApp (ver _shared/capi.ts).
+  if (acao === 'capi_ligar') {
+    const { user_id, ligado } = body as { user_id?: string; ligado?: boolean };
+    if (!user_id || typeof ligado !== 'boolean') return json({ error: 'user_id e ligado são obrigatórios' }, 400);
+    const { error } = await admin.from('capi_contas').update({ ligado }).eq('user_id', user_id);
     if (error) return json({ error: error.message }, 500);
-    console.log(`[admin-metrics] CAPI de ${user_id} atualizado (por ${email})`);
+    console.log(`[admin-metrics] conversões de ${user_id} ${ligado ? 'ligadas' : 'desligadas'} (por ${email})`);
     return json({ ok: true });
+  }
+
+  // "Tentar agora": sem isto, depois de resolver algo na Meta seria preciso
+  // esperar até seis horas pra saber se deu certo.
+  if (acao === 'capi_verificar') {
+    const { user_id } = body as { user_id?: string };
+    if (!user_id) return json({ error: 'user_id obrigatório' }, 400);
+    const { data: nums, error } = await admin.from('whatsapp_numbers')
+      .select('waba_id').eq('user_id', user_id).eq('ativo', true);
+    if (error) return json({ error: error.message }, 500);
+    const wabas = [...new Set((nums ?? []).map((n) => String(n.waba_id ?? '')).filter(Boolean))];
+    if (!wabas.length) return json({ error: 'Esta loja ainda não conectou o WhatsApp.' }, 400);
+    const { data: tok } = await admin.rpc('get_whatsapp_token', { p_user_id: user_id });
+    const contas = [];
+    for (const wabaId of wabas) {
+      const r = await ligarConversoes(admin, { userId: user_id, wabaId, token: String(tok ?? '').trim() });
+      contas.push({ situacao: r.situacao, detalhe: r.detalhe });
+    }
+    return json({ ok: true, contas });
   }
 
   if (acao === 'suspender') {
@@ -405,7 +403,7 @@ Deno.serve(async (req) => {
   // SQL: mudar o `returns table` do admin_metricas exige DROP + CREATE, e
   // recriar a funcao de metricas pra carregar um booleano nao se paga.
   const planos = new Map<string, {
-    bot: boolean; disparos: boolean; capiOn: boolean; dataset: string | null;
+    bot: boolean; disparos: boolean;
     assinatura: string | null; vencimento: string | null; plano: string | null;
   }>();
 
@@ -436,6 +434,31 @@ Deno.serve(async (req) => {
     console.warn('[admin-metrics] numeros indisponiveis:', (e as Error)?.message);
   }
 
+  // Conversões da Meta. Com duas contas de WhatsApp, vale a pior situação: é a
+  // que precisa de alguém.
+  const conversoes = new Map<string, { ligado: boolean; situacao: string; detalhe: string | null; ultimo_envio_em: string | null; na_fila: number }>();
+  try {
+    const [{ data: linhas }, { data: fila }] = await Promise.all([
+      admin.from('capi_contas').select('user_id, ligado, situacao, detalhe, ultimo_envio_em'),
+      admin.from('capi_events').select('user_id').eq('status', 'pendente').limit(5000),
+    ]);
+    for (const l of linhas ?? []) {
+      const uid = String(l.user_id);
+      const ja = conversoes.get(uid);
+      if (ja && (ja.situacao !== 'ok' || l.situacao === 'ok')) continue;
+      conversoes.set(uid, {
+        ligado: l.ligado === true, situacao: String(l.situacao), detalhe: l.detalhe ?? null,
+        ultimo_envio_em: l.ultimo_envio_em ?? ja?.ultimo_envio_em ?? null, na_fila: 0,
+      });
+    }
+    for (const e of fila ?? []) {
+      const c = conversoes.get(String(e.user_id));
+      if (c) c.na_fila++;
+    }
+  } catch (e) {
+    console.warn('[admin-metrics] conversoes indisponiveis:', (e as Error)?.message);
+  }
+
   const uso = new Map<string, number>();
   const limites = new Map<string, number | null>();
   try {
@@ -449,12 +472,10 @@ Deno.serve(async (req) => {
   try {
     const { data: linhas } = await admin
       .from('company_settings')
-      .select('user_id, bot_contratado, disparos_contratado, capi_enabled, capi_dataset_id, assinatura_status, proximo_vencimento, plano');
+      .select('user_id, bot_contratado, disparos_contratado, assinatura_status, proximo_vencimento, plano');
     for (const l of linhas ?? []) planos.set(String(l.user_id), {
       bot: l.bot_contratado === true,
       disparos: l.disparos_contratado === true,
-      capiOn: l.capi_enabled === true,
-      dataset: l.capi_dataset_id ?? null,
       assinatura: (l as { assinatura_status?: string }).assinatura_status ?? null,
       vencimento: (l as { proximo_vencimento?: string }).proximo_vencimento ?? null,
       plano: (l as { plano?: string }).plano ?? null,
@@ -470,10 +491,7 @@ Deno.serve(async (req) => {
       qualidade: qualidades.get(uid) ?? null,
       bot_contratado: planos.get(uid)?.bot ?? true,
       disparos_contratado: planos.get(uid)?.disparos ?? true,
-      // Default FALSE, ao contrário do plano: loja sem configuração explícita
-      // não deve começar mandando conversão pra dataset nenhum.
-      capi_enabled: planos.get(uid)?.capiOn ?? false,
-      capi_dataset_id: planos.get(uid)?.dataset ?? null,
+      conversoes: conversoes.get(uid) ?? null,
       // Estado da cobranca no cartao. Diferente dos outros, o padrao aqui e
       // 'isento': conta sem coluna preenchida e conta anterior a cobranca
       // automatica, e tratar como inadimplente cortaria cliente pagante.

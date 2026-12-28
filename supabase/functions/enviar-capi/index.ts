@@ -1,4 +1,4 @@
-// enviar-capi — devolve as conversões pra Meta.
+// enviar-capi — devolve as conversões pra Meta, de todas as lojas.
 //
 // O ciclo fecha aqui. A 072 capturou o clique no anúncio; os triggers da 073
 // enfileiram "esse lead qualificou / agendou visita / comprou"; esta function
@@ -7,22 +7,33 @@
 //
 // Roda por cron. Fila e não envio na hora: chamada HTTP dentro do trigger
 // travaria a escrita do CRM quando a Meta demorasse.
+//
+// A loja não configura nada. Quem ainda não tem dataset ganha um aqui, com a
+// autorização que já deu ao conectar o WhatsApp (ver _shared/capi.ts).
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { exigirAgendador } from '../_shared/autorizacao.ts';
+import {
+  classificarErro, GRAPH_CAPI, ligarConversoes, montarEvento, podeTentar, type Situacao,
+} from '../_shared/capi.ts';
 
 const json = (d: unknown, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
 
-// A Meta descarta qualquer evento cujo clique tenha mais de 7 dias. Marcamos
-// como 'expirado' em vez de mandar: economiza a chamada e, mais importante,
-// deixa registrado no CRM que a venda VEIO do anúncio mesmo tendo passado da
-// janela — que é informação de negócio, ainda que não sirva pro algoritmo.
-const JANELA_MS = 7 * 24 * 60 * 60 * 1000;
+// Sem corte por idade do clique: com o ctwa_clid a Meta não limita a 7 dias (só
+// o caminho por dados pessoais, que não usamos). Carro usado leva semanas entre
+// o clique e a compra, e o corte antigo jogava fora justamente a venda.
 
 const MAX_TENTATIVAS = 5;
-const LOTE = 200;
+// Por loja e por rodada: uma loja com muita coisa parada não atrasa as outras.
+const ENVIOS_POR_LOJA = 100;
+// Termina antes do limite da função; o que sobrar sai em 10 minutos.
+const TEMPO_MAX_MS = 100_000;
 
-interface Referral { ctwa_clid: string | null; created_at: string }
+interface Referral { ctwa_clid: string | null; conversations: { phone_number_id: string | null } | null }
+interface Conta {
+  waba_id: string; user_id: string; dataset_id: string | null; ligado: boolean;
+  situacao: Situacao; verificado_em: string | null;
+}
 
 Deno.serve(async (req) => {
   const negado = exigirAgendador(req, 'enviar-capi');
@@ -40,177 +51,204 @@ Deno.serve(async (req) => {
     testEventCode = String(corpo?.test_event_code ?? '').trim();
   } catch { /* corpo vazio ou inválido: segue como envio normal */ }
 
+  const inicio = Date.now();
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL') ?? '',
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
     { auth: { autoRefreshToken: false, persistSession: false } },
   );
 
-  // Hint explícito da coluna no embed. Sem ele, no dia em que capi_events
-  // ganhar uma segunda FK pra ad_referrals o PostgREST devolve erro de
-  // ambiguidade e a fila para em silêncio — foi o que aconteceu com
-  // leads/cars e zerou a lista de leads.
-  const { data: eventos, error: erroEventos } = await supabase
-    .from('capi_events')
-    .select('id, user_id, lead_id, event_name, event_time, valor, moeda, tentativas, ad_referrals!ad_referral_id(ctwa_clid, created_at)')
-    .eq('status', 'pendente')
-    .lt('tentativas', MAX_TENTATIVAS)
-    .order('created_at', { ascending: true })
-    .limit(LOTE);
-
-  if (erroEventos) {
-    console.error('[capi] falha ao ler a fila:', erroEventos.message);
-    return json({ error: erroEventos.message }, 500);
+  // ── 1. Contas do WhatsApp ──────────────────────────────────────────────────
+  const [numeros, linhas, lojas] = await Promise.all([
+    supabase.from('whatsapp_numbers').select('user_id, waba_id, phone_number_id').eq('ativo', true),
+    supabase.from('capi_contas').select('waba_id, user_id, dataset_id, ligado, situacao, verificado_em'),
+    supabase.from('company_settings').select('user_id, whatsapp_business_account_id, suspenso'),
+  ]);
+  const falha = numeros.error ?? linhas.error ?? lojas.error;
+  if (falha) {
+    console.error('[capi] falha ao ler as contas:', falha.message);
+    return json({ error: falha.message }, 500);
   }
-  if (!eventos?.length) return json({ pendentes: 0 });
 
-  // Configuração por loja, uma leitura só.
-  const userIds = [...new Set(eventos.map((e) => e.user_id))];
-  const { data: lojas } = await supabase
-    .from('company_settings')
-    .select('user_id, capi_enabled, capi_dataset_id, whatsapp_business_account_id, fb_page_id, suspenso')
-    .in('user_id', userIds);
+  const contas = new Map<string, Conta>((linhas.data ?? []).map((c) => [String(c.waba_id), c as Conta]));
+  const suspensa = new Set<string>();
+  const wabaDaLoja = new Map<string, string>();
+  for (const l of lojas.data ?? []) {
+    if (l.suspenso === true) suspensa.add(String(l.user_id));
+    wabaDaLoja.set(String(l.user_id), String(l.whatsapp_business_account_id ?? '').trim());
+  }
+  const wabaDoNumero = new Map<string, string>();
+  const donoDaWaba = new Map<string, string>();
+  for (const n of numeros.data ?? []) {
+    if (!n.waba_id) continue;
+    wabaDoNumero.set(String(n.phone_number_id), String(n.waba_id));
+    donoDaWaba.set(String(n.waba_id), String(n.user_id));
+  }
 
-  const porLoja = new Map((lojas ?? []).map((l) => [l.user_id, l]));
-  const tokenGlobal = (Deno.env.get('META_CAPI_TOKEN') ?? '').trim();
-  const tokenDaLoja = new Map<string, string>();
-
-  let enviados = 0, expirados = 0, erros = 0, pulados = 0;
-
-  for (const ev of eventos) {
-    const loja = porLoja.get(ev.user_id);
-
-    // Loja sem integração ligada, sem dataset, ou suspensa: o evento fica
-    // pendente de propósito. Se a integração for ligada depois, o histórico
-    // ainda sai — enquanto estiver dentro da janela.
-    if (!loja || loja.capi_enabled !== true || !loja.capi_dataset_id || loja.suspenso === true) {
-      pulados++;
-      continue;
+  // Direto na RPC, sem o token global de reserva: ele é da Amply, e agiria na
+  // conta da loja com a permissão errada.
+  const tokens = new Map<string, string>();
+  const pegarToken = async (userId: string) => {
+    if (!tokens.has(userId)) {
+      const { data } = await supabase.rpc('get_whatsapp_token', { p_user_id: userId });
+      tokens.set(userId, String(data ?? '').trim());
     }
+    return tokens.get(userId) ?? '';
+  };
 
-    const ref = ev.ad_referrals as unknown as Referral | null;
-    const clid = ref?.ctwa_clid ?? null;
-    const waba = loja.whatsapp_business_account_id;
+  // ── 2. Cria o dataset de quem ainda não tem ────────────────────────────────
+  // Atende as lojas conectadas ANTES de a conexão fazer isto, e retoma sozinho
+  // quando a Meta libera o aplicativo. Ninguém precisa clicar.
+  let ligadas = 0;
+  for (const [wabaId, userId] of donoDaWaba) {
+    const conta = contas.get(wabaId);
+    if (suspensa.has(userId) || conta?.dataset_id || conta?.ligado === false || !podeTentar(conta)) continue;
+    const r = await ligarConversoes(supabase, { userId, wabaId, token: await pegarToken(userId) });
+    if (r.ok) ligadas++;
+    contas.set(wabaId, {
+      waba_id: wabaId, user_id: userId, dataset_id: r.datasetId, ligado: true,
+      situacao: r.situacao, verificado_em: new Date().toISOString(),
+    });
+    console.log(`[capi] conta ${wabaId}: ${r.situacao}${r.detalhe ? ` (${r.detalhe})` : ''}`);
+  }
 
-    // Sem clique ou sem WABA não há como a Meta casar o evento. Não adianta
-    // tentar de novo amanhã: o dado não vai aparecer sozinho.
-    if (!clid || !waba) {
-      await supabase.from('capi_events').update({
-        status: 'erro',
-        ultimo_erro: !clid ? 'sem ctwa_clid' : 'loja sem whatsapp_business_account_id',
-        tentativas: MAX_TENTATIVAS,
-      }).eq('id', ev.id);
+  // ── 3. A fila, loja por loja ───────────────────────────────────────────────
+  const pronta = (c: Conta | undefined): c is Conta =>
+    Boolean(c?.dataset_id) && c?.ligado !== false && podeTentar(c);
+  const liberadas = [...new Set([...contas.values()]
+    .filter((c) => pronta(c) && !suspensa.has(String(c.user_id)))
+    .map((c) => String(c.user_id)))];
+
+  let lidos = 0, enviados = 0, erros = 0, pulados = 0;
+  const saiu = new Set<string>();
+
+  for (const userId of liberadas) {
+    if (Date.now() - inicio > TEMPO_MAX_MS) break;
+
+    // Lê a fila inteira da loja, não só um lote: com duas contas de WhatsApp e
+    // uma barrada, os eventos dela encheriam o lote e a outra nunca enviaria.
+    // Pular evento não custa nada; quem limita é ENVIOS_POR_LOJA.
+    //
+    // Hint explícito da coluna no embed. Sem ele, no dia em que capi_events
+    // ganhar uma segunda FK pra ad_referrals o PostgREST devolve erro de
+    // ambiguidade e a fila para em silêncio — foi o que aconteceu com
+    // leads/cars e zerou a lista de leads.
+    const { data: eventos, error: erroEventos } = await supabase
+      .from('capi_events')
+      .select('id, user_id, lead_id, event_name, event_time, valor, moeda, tentativas, ad_referrals!ad_referral_id(ctwa_clid, conversations!conversation_id(phone_number_id))')
+      .eq('user_id', userId)
+      .eq('status', 'pendente')
+      .lt('tentativas', MAX_TENTATIVAS)
+      .order('created_at', { ascending: true })
+      .limit(1000);
+    if (erroEventos) {
+      console.error(`[capi] falha ao ler a fila de ${userId}:`, erroEventos.message);
       erros++;
       continue;
     }
+    lidos += eventos?.length ?? 0;
+    let daLoja = 0;
 
-    const idadeDoClique = Date.now() - new Date(ref!.created_at).getTime();
-    if (idadeDoClique > JANELA_MS) {
-      await supabase.from('capi_events')
-        .update({ status: 'expirado', ultimo_erro: 'clique com mais de 7 dias' })
-        .eq('id', ev.id);
-      expirados++;
-      continue;
-    }
+    for (const ev of eventos ?? []) {
+      if (daLoja >= ENVIOS_POR_LOJA || Date.now() - inicio > TEMPO_MAX_MS) break;
 
-    if (!tokenDaLoja.has(ev.user_id)) {
-      const { data: tk } = await supabase.rpc('get_capi_token', { p_user_id: ev.user_id });
-      tokenDaLoja.set(ev.user_id, String(tk ?? '').trim() || tokenGlobal);
-    }
-    const token = tokenDaLoja.get(ev.user_id) ?? '';
-    if (!token) {
-      pulados++;
-      continue;
-    }
+      const ref = ev.ad_referrals as unknown as Referral | null;
+      const clid = ref?.ctwa_clid ?? null;
+      // Em qual conta do WhatsApp a conversa aconteceu: o clique só casa com a
+      // certa. Conversa antiga, sem número gravado, usa a conta da loja.
+      const waba = wabaDoNumero.get(String(ref?.conversations?.phone_number_id ?? ''))
+        ?? wabaDaLoja.get(userId) ?? '';
 
-    const evento: Record<string, unknown> = {
-      event_name: ev.event_name,
-      // A Meta espera segundos, não milissegundos. Mandar ms coloca o evento
-      // a 50 mil anos no futuro e ela descarta sem reclamar.
-      event_time: Math.floor(new Date(ev.event_time).getTime() / 1000),
-      action_source: 'business_messaging',
-      messaging_channel: 'whatsapp',
-      // O id da linha vira o event_id: se o mesmo evento for reenviado depois
-      // de um timeout que na verdade deu certo, a Meta deduplica sozinha.
-      event_id: ev.id,
-      user_data: {
-        whatsapp_business_account_id: waba,
-        ctwa_clid: clid,
-        // NÃO mandar page_id aqui. Parece inofensivo e não é.
-        //
-        // Eu mandava, por achar que campo a mais seria ignorado — a doc pede
-        // `whatsapp_business_account_id` pro canal WhatsApp, o assistente do
-        // Gerenciador lista "Identificação da Página" como obrigatória, e eu
-        // resolvi cobrir os dois. A Meta VALIDA o campo: se o page_id não for
-        // o da página vinculada ao dataset, ela recusa o evento inteiro com
-        // subcode 2804065 ("incompatibilidade de página e conjunto de dados").
-        //
-        // Resultado: todos os eventos falharam. O par que a Meta casa no canal
-        // WhatsApp é dataset ↔ WABA, e o ctwa_clid faz o resto.
-      },
-    };
+      // Sem clique ou sem WABA não há como a Meta casar o evento. Não adianta
+      // tentar de novo amanhã: o dado não vai aparecer sozinho.
+      if (!clid || !waba) {
+        await supabase.from('capi_events').update({
+          status: 'erro',
+          ultimo_erro: !clid ? 'sem ctwa_clid' : 'loja sem whatsapp_business_account_id',
+          tentativas: MAX_TENTATIVAS,
+        }).eq('id', ev.id);
+        erros++;
+        continue;
+      }
 
-    if (ev.valor != null) {
-      evento.custom_data = { currency: ev.moeda ?? 'BRL', value: Number(ev.valor) };
-    }
+      // Desligada, sem dataset ou barrada nesta mesma rodada: o evento espera na
+      // fila, sem gastar tentativa.
+      const conta = contas.get(waba);
+      if (!pronta(conta)) { pulados++; continue; }
+      const token = await pegarToken(userId);
+      if (!token) { pulados++; continue; }
 
-    try {
-      const res = await fetch(
-        `https://graph.facebook.com/v20.0/${loja.capi_dataset_id}/events`,
-        {
+      const tentou = (campos: Record<string, unknown>) =>
+        supabase.from('capi_events').update(campos).eq('id', ev.id);
+
+      daLoja++;
+      try {
+        const res = await fetch(`${GRAPH_CAPI}/${conta.dataset_id}/events`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          // Token no cabeçalho: no corpo ou na URL ele acaba em log.
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
-            data: [evento],
+            data: [montarEvento(ev, waba, clid)],
             partner_agent: 'amply',
-            access_token: token,
             ...(testEventCode ? { test_event_code: testEventCode } : {}),
           }),
-        },
-      );
+        });
+        const corpo = await res.text();
 
-      const corpo = await res.text();
+        if (res.ok) {
+          await tentou({
+            status: 'enviado',
+            enviado_em: new Date().toISOString(),
+            tentativas: (ev.tentativas ?? 0) + 1,
+            ultimo_erro: null,
+          });
+          enviados++;
+          // Uma vez por rodada basta pro painel saber que está saindo.
+          if (!saiu.has(waba)) {
+            saiu.add(waba);
+            await supabase.from('capi_contas')
+              .update({ situacao: 'ok', detalhe: null, ultimo_envio_em: new Date().toISOString() })
+              .eq('waba_id', waba);
+          }
+          continue;
+        }
 
-      if (res.ok) {
-        await supabase.from('capi_events').update({
-          status: 'enviado',
-          enviado_em: new Date().toISOString(),
-          tentativas: (ev.tentativas ?? 0) + 1,
-          ultimo_erro: null,
-        }).eq('id', ev.id);
-        enviados++;
-        console.log(`[capi] ${ev.event_name} enviado (lead ${ev.lead_id})`);
-      } else {
-        // A Meta diz se vale a pena tentar de novo. `is_transient: false` é
-        // definitivo — ctwa_clid inválido, evento fora de janela, dataset
-        // errado. Reenfileirar isso é queimar cinco chamadas pra receber a
-        // mesma recusa e ainda esconder o erro real atrás de "pendente".
-        let definitivo = false;
-        try {
-          definitivo = (JSON.parse(corpo)?.error?.is_transient === false);
-        } catch { /* resposta não-JSON: trata como temporária e tenta de novo */ }
+        const { tipo, detalhe } = classificarErro(res.status, corpo);
+        erros++;
+        console.error(`[capi] ${res.status} ${tipo} no evento ${ev.id}: ${corpo.slice(0, 300)}`);
+
+        if (tipo === 'app_sem_acesso' || tipo === 'sem_permissao' || tipo === 'token_invalido') {
+          // A CONTA não pode enviar ainda; o evento está bom. Fica na fila com as
+          // tentativas intactas e a conta inteira espera. Antes cada evento
+          // gastava cinco tentativas nisto e era abandonado: 94 presos, zero
+          // entregues.
+          const agora = new Date().toISOString();
+          await tentou({ ultimo_erro: corpo.slice(0, 500) });
+          await supabase.from('capi_contas')
+            .update({ situacao: tipo, detalhe, verificado_em: agora }).eq('waba_id', waba);
+          contas.set(waba, { ...conta, situacao: tipo, verificado_em: agora });
+          continue;
+        }
 
         // Guarda o corpo do erro: a Meta responde 400 com a razão exata, e sem
-        // isso o diagnóstico vira adivinhação — foi o que custou caro no push.
-        await supabase.from('capi_events').update({
+        // isso o diagnóstico vira adivinhação.
+        const definitivo = tipo === 'evento';
+        await tentou({
           status: definitivo ? 'erro' : 'pendente',
           tentativas: definitivo ? MAX_TENTATIVAS : (ev.tentativas ?? 0) + 1,
           ultimo_erro: corpo.slice(0, 500),
-        }).eq('id', ev.id);
+        });
+      } catch (e) {
+        // Se a Meta recebeu e só a resposta se perdeu, o evento sai duas vezes:
+        // neste canal ela não deduplica. Raro, e melhor que perder a venda.
+        await tentou({ tentativas: (ev.tentativas ?? 0) + 1, ultimo_erro: String(e).slice(0, 500) });
         erros++;
-        console.error(`[capi] ${res.status}${definitivo ? ' (definitivo)' : ''} no evento ${ev.id}: ${corpo.slice(0, 300)}`);
+        console.error(`[capi] exceção no evento ${ev.id}:`, e);
       }
-    } catch (e) {
-      await supabase.from('capi_events').update({
-        status: 'pendente',
-        tentativas: (ev.tentativas ?? 0) + 1,
-        ultimo_erro: String(e).slice(0, 500),
-      }).eq('id', ev.id);
-      erros++;
-      console.error(`[capi] exceção no evento ${ev.id}:`, e);
     }
   }
 
-  console.log(`[capi] fila=${eventos.length} enviados=${enviados} expirados=${expirados} erros=${erros} pulados=${pulados}`);
-  return json({ fila: eventos.length, enviados, expirados, erros, pulados });
+  console.log(`[capi] fila=${lidos} enviados=${enviados} ligadas=${ligadas} erros=${erros} pulados=${pulados}`);
+  return json({ fila: lidos, enviados, ligadas, erros, pulados });
 });

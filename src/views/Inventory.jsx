@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import CustosDoVeiculo from './CustosDoVeiculo.jsx';
 import {
     Plus, Search, Eye, Pencil, Trash2, Image as ImageIcon,
@@ -703,6 +703,27 @@ const SellModal = ({ car, onClose, onConfirm }) => {
         return achados.slice(0, 6);
     }, [leads, buscaLead]);
 
+    // Quem perguntou DESTE carro vem primeiro. A lista mostrava os leads mais
+    // recentes da loja, o comprador raramente estava ali, e a saída era clicar
+    // em "não era cadastrado": 23 vendas seguidas sem nenhuma ligada.
+    const [sugestoes, setSugestoes] = useState([]);
+    const carId = car?.id;
+    useEffect(() => {
+        if (!carId) return undefined;
+        let vivo = true;
+        supabase.rpc('provaveis_compradores', { p_car_id: carId }).then(({ data, error: e }) => {
+            // Sem a 138, ou falhou: fica a lista de sempre.
+            if (vivo && !e) setSugestoes(data ?? []);
+        });
+        return () => { vivo = false; };
+    }, [carId]);
+
+    const provaveis = useMemo(() => sugestoes
+        .map((g) => ({ lead: (leads ?? []).find((l) => l.id === g.lead_id), ...g }))
+        .filter((g) => g.lead), [sugestoes, leads]);
+    const mostrarProvaveis = !buscaLead.trim() && provaveis.length > 0;
+    const opcoes = mostrarProvaveis ? provaveis : leadsFiltrados.map((lead) => ({ lead }));
+
     const leadEscolhido = leadId ? (leads ?? []).find((l) => l.id === leadId) : null;
 
     // Escolher o cliente também adianta o contrato: nome, telefone e e-mail
@@ -876,18 +897,25 @@ const SellModal = ({ car, onClose, onConfirm }) => {
                                 <input type="text" placeholder="Buscar por nome ou telefone"
                                        value={buscaLead}
                                        onChange={(e) => { setBuscaLead(e.target.value); if (erroComprador) setErroComprador(false); }} />
+                                {mostrarProvaveis && (
+                                    <p style={{ margin: '10px 0 0', fontSize: '0.78rem', fontWeight: 600 }}>
+                                        Perguntaram deste carro
+                                    </p>
+                                )}
                                 <div style={{ marginTop: 6, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-                                    {leadsFiltrados.length === 0 ? (
+                                    {opcoes.length === 0 ? (
                                         <p style={{ margin: 0, padding: 10, fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
                                             Nenhum cliente encontrado.
                                         </p>
-                                    ) : leadsFiltrados.map((l, i) => (
+                                    ) : opcoes.map(({ lead: l, agendou, veio_de_anuncio: deAnuncio }, i) => (
                                         <button key={l.id} type="button" onClick={() => escolherLead(l)}
                                                 style={{ display: 'block', width: '100%', textAlign: 'left', padding: '8px 10px', border: 'none', borderTop: i === 0 ? 'none' : '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }}>
                                             <strong style={{ display: 'block', fontSize: '0.85rem' }}>{l.name}</strong>
                                             <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
                                                 {l.phone || 'sem telefone'}
                                                 {l.car && l.car !== 'Busca genérica' ? ` • ${l.car}` : ''}
+                                                {agendou ? ' • agendou visita' : ''}
+                                                {deAnuncio ? ' • veio de anúncio' : ''}
                                             </span>
                                         </button>
                                     ))}
@@ -895,7 +923,7 @@ const SellModal = ({ car, onClose, onConfirm }) => {
                                 <button type="button" className="btn-secondary"
                                         style={{ marginTop: 8, padding: '6px 10px', fontSize: '0.8rem' }}
                                         onClick={() => { setSemCadastro(true); setErroComprador(false); }}>
-                                    Não era cliente cadastrado
+                                    {mostrarProvaveis ? 'Nenhum destes, não era cliente cadastrado' : 'Não era cliente cadastrado'}
                                 </button>
                             </>
                         )}
