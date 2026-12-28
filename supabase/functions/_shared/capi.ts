@@ -51,6 +51,24 @@ export function podeTentar(conta: { situacao?: string | null; verificado_em?: st
   return !Number.isFinite(quando) || agora - quando >= espera;
 }
 
+/** A Meta recusa evento que aconteceu há mais de 7 dias. É a idade do EVENTO,
+ *  não a do clique: venda de hoje vale mesmo com clique de dois meses atrás. A
+ *  hora de folga é para o evento não vencer no caminho.
+ *  Doc: conversions-api/using-the-api, "Event Transaction Time". */
+export const VALIDADE_MS = (7 * 24 - 1) * 60 * 60 * 1000;
+export const corteDeValidade = (agora = Date.now()): string => new Date(agora - VALIDADE_MS).toISOString();
+
+/** Datasets com chave própria, gerada pela loja no Gerenciador de Eventos: o
+ *  nome do segredo, nunca a chave. Serve enquanto a Meta não libera o
+ *  aplicativo; sem o segredo, vale a autorização do WhatsApp da loja. */
+const CHAVE_DO_DATASET: Record<string, string> = {
+  '1796887088093428': 'META_CAPI_TOKEN_DSC',
+};
+export function chaveDoDataset(datasetId: string | null | undefined, ler: (nome: string) => string | undefined): string {
+  const nome = CHAVE_DO_DATASET[String(datasetId ?? '')];
+  return nome ? String(ler(nome) ?? '').trim() : '';
+}
+
 /** O corpo que a Meta espera para o canal WhatsApp. */
 export function montarEvento(ev: {
   id: string; event_name: string; event_time: string; valor?: number | string | null; moeda?: string | null;
