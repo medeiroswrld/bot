@@ -12,15 +12,16 @@
 
 ## Global Constraints
 
-- Só começa com a parte 1 publicada e junta na `main`. Ramo novo a partir da `main`: `feat/financeiro-fechamento`.
+- Plano aprovado pelo João em 28/12/2026. O ramo `feat/financeiro-fechamento` nasce do `feat/financeiro-trancado` já revisado. A **publicação** só acontece depois da parte 1 no ar e junta na `main`.
 - Migrações 144, 145 e 146. A 142 é da tela de Anúncios, já publicada, e a 143 é da parte 1. Conferir os números livres em todos os ramos antes de criar.
-- Nada em produção, nenhum push e nenhum pacote novo durante as tarefas. Publicar é a Task 7, com ok do João em cada passo.
+- Nada em produção, nenhum push e nenhum pacote novo durante as tarefas. Publicar é a Task 8, com ok do João em cada passo.
 - Toda tabela nova: RLS "é da sua loja", mais as regras restritivas `mfa_ok()` e `financeiro_liberado()`, como na 141. Toda função `security definer`: `set search_path = ''`, começa conferindo `mfa_ok()` e `financeiro_liberado()`, e revoga `public` e `anon`.
 - Trancado: a função do fechamento recusa com `42501`. Nunca devolve zeros no lugar dos valores.
 - Uma venda nunca falha por causa do financeiro.
 - Valores nunca vão para log nem para mensagem de erro.
 - Textos em português simples, sem as palavras "competência", "provisão", "DRE", "conciliação". Dinheiro sempre com centavos.
 - "Mês" é `date` no dia 1. "Hoje" usa `company_settings.timezone`, e `America/Sao_Paulo` quando vazio.
+- Nos testes SQL, depois de aplicar a 144, `hoje_da_loja()` é trocada por uma versão que lê `current_setting('teste.hoje', true)`. Sem isso os testes mudariam de resultado com o calendário. A versão real tem um teste próprio, antes da troca.
 - A tela de fechamento abre só com: mês, "Falta resolver", lucro, botão de fechar e "Ver detalhes".
 
 ## Fatos da produção (28/12/2026, só leitura)
@@ -69,13 +70,14 @@
 - `public.financeiro_preparar_mes(p_mes date) returns void`.
 - `ref` das contas: `fixo:<id>:<AAAA-MM>` (a mesma de hoje). `ref` dos anúncios: `anuncios:<AAAA-MM>`, categoria `Anúncios`.
 
-- [ ] **Step 1: Mover o esqueleto** para `esqueleto.mjs`. `node supabase/tests/financeiro.sql.test.mjs` continua em `45 casos ok`.
+- [ ] **Step 1: Mover o esqueleto** para `esqueleto.mjs`. `node supabase/tests/financeiro.sql.test.mjs` continua em `47 casos ok`.
 - [ ] **Step 2: Escrever os testes que falham:**
   - lançamento antigo recebe `mes` = mês da `data` e fica `confirmado`; lançamento novo sem `mes` também; `mes` fora do dia 1 é ajustado para o dia 1;
   - Aluguel 2.500, dia 5, valor fixo: `preparar('2027-01-01')` cria 1 lançamento `confirmado`, `data` 2027-01-05, valor 2500. Rodar de novo não cria outro;
   - Energia, `valor_muda`, 600: entra `para_conferir` com 600. Confirmada com 640, no mês seguinte vem com 640;
   - Imposto, dia 20, `vence_mes_seguinte`: em `mes` 2027-01-01, `data` é 2027-02-20;
   - dia 31 em fevereiro de 2027: `data` 2027-02-28;
+  - `hoje_da_loja()` às 01h UTC de 01/02 é 31/01 para São Paulo e 01/02 para Lisboa;
   - conta com `desde` em fevereiro não entra em janeiro; `preparar` de mês futuro não cria nada; conta inativa não entra;
   - `descartado` não volta ao preparar de novo;
   - anúncios: gastos de 10,50 e 20,25 em janeiro criam `anuncios:2027-01` com 30,75. Mais 5,00 e preparar de novo: 35,75, ainda um só. Sem gasto, sem lançamento;
@@ -100,7 +102,7 @@
   - 100,00 e 3 clientes, todos no carro X: X 99,99, sem carro 0,01;
   - gasto num mês sem nenhum clique: tudo em "sem carro definido";
   - cliente que clicou em dezembro não leva gasto de janeiro;
-  - clique às 23h de 31/01 no horário do Brasil conta em janeiro;
+  - clique às 23h de 31/01 no horário da loja (`company_settings.timezone`) conta em janeiro;
   - para cada mês, `sum(valor)` da view = `sum(spend)`;
   - a loja B não aparece para a loja A; `carro_desempenho.custo_anuncio` do carro X = soma dele na view.
 - [ ] **Step 2: Rodar e ver falhar** → "relation anuncio_gasto_por_carro does not exist".
@@ -116,7 +118,7 @@
 ```json
 { "mes": "2027-01-01", "acabou": true, "fechado": null,
   "pendencias": [
-    {"tipo":"conta","id":"…","categoria":"Energia elétrica","valor":640},
+    {"tipo":"conta","id":"…","categoria":"Energia elétrica","valor":640,"valor_de":"mes_passado","de_outro_mes":null},
     {"tipo":"previsto","id":"…","categoria":"Impostos e taxas diversas","mes":"2026-12-01","valor":2000},
     {"tipo":"carro_sem_custo","car_id":"…","nome":"Onix 2020"},
     {"tipo":"marketing_repetido","id":"…","valor":1500} ],
@@ -125,6 +127,7 @@
     "imposto_previsto":true,"outras_receitas":0,"lucro":9500},
   "despesas": [{"categoria":"Aluguel","valor":2500}],
   "carros": [{"car_id":"…","nome":"…","venda":60000,"compra":48000,"gastos":1500,"receitas":0,"lucro":10500}],
+  "previstos_do_mes": [{"id":"…","categoria":"Impostos e taxas diversas","valor":2000}],
   "anuncios_por_carro": [{"car_id":null,"nome":null,"valor":50}],
   "estoque": {"carros":12,"valor":410000,"sem_custo":2} }
 ```
@@ -136,7 +139,10 @@
 - Nunca somam: `compra:*`, `venda:*` e receitas em Entradas, Parcela de entrada e Financiamentos. Receita "Venda de veículos" **com** carro também não.
 - Carro vendido sem valor de compra fica fora de todos os totais e entra em `pendencias`.
 - `impostos` = despesas menos receitas de "Impostos e taxas diversas" sem carro.
-- `previsto` lista os lançamentos previstos deste mês e dos anteriores.
+- A pendência `previsto` lista só os previstos de meses **anteriores**. Os do próprio mês vão em `previstos_do_mes`: um imposto previsto não pode deixar o mês eternamente com pendência.
+- `valor_de` é `mes_passado` quando já houve um valor confirmado, senão `cadastro`. `de_outro_mes` é o mês da conta (`AAAA-MM`, tirado da `ref`) quando ela veio de um mês fechado.
+- Carro com `sold_price` vazio ou zero também fica fora dos totais, com a pendência `carro_sem_preco`.
+- `anuncios_por_carro` vem vazio se o lançamento de anúncios do mês não está `confirmado`.
 - `marketing_repetido` só existe se há `anuncios:*` confirmado no mês e o lançamento não está marcado `nao_repetido`.
 - `estoque` não inclui vendidos nem arquivados.
 
@@ -167,7 +173,9 @@
 - `fechamento_do_mes(...)`: `fechado` vira `{"em": "…", "resumo": {…}}`.
 - Gatilho `trg_mes_fechado` em `financial_entries`.
 
-**Regras do gatilho:** inserir num mês fechado leva `mes` para o próximo mês aberto e mantém a `data`. Mudar ou apagar lançamento de mês fechado é recusado com "Este mês está fechado. Reabra para mudar.". Passam: `car_id` virar nulo (carro apagado), mudar só `previsto` ou `descricao`, e apagar a conta da loja inteira.
+**Regras do gatilho:** inserir num mês fechado leva `mes` para o próximo mês aberto e mantém a `data`. Mudar ou apagar lançamento de mês fechado é recusado com "Este mês está fechado. Reabra para mudar.". Passam: `car_id` virar nulo (carro apagado), mudar só `previsto`, `nao_repetido` ou `descricao`, e apagar a conta da loja inteira.
+
+**Fechar com conta por conferir:** ela não entrou no lucro, então vai junto para o próximo mês aberto e aparece lá como "Energia elétrica de janeiro". Nada se perde e nada trava.
 
 - [ ] **Step 1: Testes que falham:**
   - fechar guarda o resumo; fechar de novo é recusado com "Este mês já está fechado.";
@@ -179,6 +187,7 @@
   - apagar a loja em `auth.users` funciona com meses fechados;
   - imposto previsto de 2.000 em janeiro fechado, valor certo 2.300: janeiro intacto e despesa de 300 em fevereiro, "Diferença de janeiro/2027". Com 1.800: receita de 200. Rodar duas vezes não duplica. Com janeiro aberto: só troca o valor;
   - reabrir libera, registra `reaberto_em`, e fechar de novo cria outro registro;
+  - conta `para_conferir` em janeiro, fechado assim mesmo: passa para fevereiro com `de_outro_mes = '2027-01'`, e confirmá-la reduz o lucro de fevereiro;
   - anúncios: `preparar` num mês fechado não muda nada;
   - trancado, as três funções recusam. Um `insert` direto em `financeiro_fechamentos` pelo login da loja é recusado.
 - [ ] **Step 2: Rodar e ver falhar.** **Step 3: Escrever.** **Step 4: Rodar e ver passar.**
@@ -205,9 +214,13 @@
 
 | Pendência | Texto | Botões |
 |---|---|---|
-| `conta` | "Energia elétrica · mês passado R$ 640,00" | Confirmar, Mudar |
+| `conta`, `mes_passado` | "Energia elétrica · mês passado R$ 640,00" | Confirmar, Mudar |
+| `conta`, `cadastro` | "Energia elétrica · R$ 600,00?" | Confirmar, Mudar |
+| `conta` com valor 0 | "Energia elétrica · quanto veio este mês?" | Informar |
+| `conta` com `de_outro_mes` | "Energia elétrica de janeiro · …" | os mesmos |
 | `previsto` | "Imposto de dezembro: já chegou o valor certo?" | Colocar valor |
 | `carro_sem_custo` | "Onix 2020 vendido sem valor de compra" | Informar |
+| `carro_sem_preco` | "Onix 2020 vendido sem valor de venda. Corrija na ficha dele, em Vendidos." | nenhum |
 | `marketing_repetido` | "Marketing de R$ 1.500,00 é o mesmo gasto dos anúncios?" | É o mesmo, É outro |
 
   Mais de 3 carros sem valor de compra viram uma linha: "12 carros vendidos sem valor de compra" · Preencher. Um teste lê a 146 e confere que a lista de `CATEGORIAS_PARTE_DA_VENDA` é igual à do SQL.
@@ -216,25 +229,37 @@
   - `removeFinancialEntry`: com `ref` `fixo:` ou `anuncios:`, grava `descartado` em vez de apagar.
   - `saveRecurringExpense` com valor novo numa conta de valor fixo também corrige o lançamento do mês atual, se ele está confirmado e com o valor antigo.
   - `addFinancialEntry` avisa quando o mês mudou: "Janeiro já está fechado. Entrou em fevereiro."
-  - `lancarFixasDoMes` sai.
+  - `saveRecurringExpense` grava também `valor_muda` e `vence_mes_seguinte`.
+  - `lancarFixasDoMes` fica até a Task 7, porque a tela atual ainda usa.
 - [ ] **Step 4: Rodar e ver passar,** com `npm run build` e `npm run typecheck`. Commit `feat(financeiro): dados e textos do fechamento`
 
-### Task 6: As telas
+### Task 6: As janelas
 
-**Files:** Create `src/views/Fechamento.jsx`, `ContasDeTodoMes.jsx`, `ValoresDeCompra.jsx`, `LancarGasto.jsx`. Modify `src/views/Financeiro.jsx`, `src/views/CustosDoVeiculo.jsx`, `src/App.css`.
+**Files:** Create `src/views/ContasDeTodoMes.jsx`, `ValoresDeCompra.jsx`, `LancarGasto.jsx`. Modify `src/App.css`.
 
-**Interfaces — Consumes:** tudo da Task 5 e `anuncio_gasto_por_carro` (Task 2).
+**Interfaces:**
+- Consumes: `saveRecurringExpense`, `removeRecurringExpense`, `addFinancialEntry` (Task 5), `categoriaMudaDeValor`.
+- Produces: `<ContasDeTodoMes aoFechar aoSalvar />`, `<ValoresDeCompra carros informarCusto aoFechar />`, `<LancarGasto mes aoFechar aoSalvar />`.
+
+- [ ] **Step 1: Contas de todo mês:** na primeira vez, a lista já vem com Aluguel, Internet, Telefone, Energia elétrica, Água e esgoto, Contabilidade, Salários e comissões e Imposto (categoria `Impostos e taxas diversas`). A pessoa preenche só as que tem; linha sem valor e sem dia não é salva. Cada uma: valor, dia, "Muda de valor todo mês" (já marcado para energia, água, telefone e imposto) e "Vence no mês seguinte" (já marcado para imposto).
+- [ ] **Step 2: Valores de compra:** todos os carros sem valor, vendidos no mês primeiro. Digitar, Enter, próximo. Cada linha salva sozinha e mostra se salvou ou não.
+- [ ] **Step 3: Lançar gasto:** Valor, O que é, De qual carro (opcional), Data. "Mais opções": é uma entrada de dinheiro, mês a que se refere, valor previsto, descrição.
+- [ ] **Step 4: Conferir no navegador** com dados falsos, em 1280 px e 390 px, claro e escuro: lista vazia, salvando, erro ao salvar, 60 carros sem valor. Guardar as imagens no relatório.
+- [ ] **Step 5: Build, tipos e testes verdes.** Commit `feat(financeiro): janelas de contas, valores de compra e gasto`
+
+### Task 7: A tela de fechamento
+
+**Files:** Create `src/views/Fechamento.jsx`. Modify `src/views/Financeiro.jsx`, `src/views/CustosDoVeiculo.jsx`, `src/context/useFinanceiro.js`, `src/context/AppContext.jsx`, `src/App.css`.
+
+**Interfaces — Consumes:** Task 5, Task 6 e `anuncio_gasto_por_carro` (Task 2).
 
 - [ ] **Step 1: Fechamento,** com o desenho da seção 4 do spec. "Confirmar" resolve num toque; "Mudar" e "Informar" abrem o campo na própria linha, com Enter para salvar. Sem pendência: "Tudo certo para fechar." Fechar com pendência pede confirmação listando quais. Mês fechado mostra o resumo guardado, "Fechado em 02/02/2027", [Reabrir] e, se algo mudou, "Mudou depois do fechamento: R$ X".
-- [ ] **Step 2: Ver detalhes:** a conta linha a linha, despesas por tipo, carros vendidos, anúncios por carro ("Estimativa: dividimos o gasto entre os carros que os clientes do anúncio viram"), dinheiro parado em estoque e [Imprimir] (`@media print` esconde menu e botões).
-- [ ] **Step 3: Contas de todo mês:** na primeira vez, a lista já vem com Aluguel, Internet, Telefone, Energia elétrica, Água e esgoto, Contabilidade, Salários e comissões e Imposto. A pessoa preenche só as que tem; linha vazia não é salva. Cada uma: valor, dia, "Muda de valor todo mês" (já marcado para energia, água, telefone e imposto) e "Vence no mês seguinte" (já marcado para imposto).
-- [ ] **Step 4: Valores de compra:** todos os carros sem valor, vendidos no mês primeiro. Digitar, Enter, próximo. Cada linha salva sozinha e mostra se salvou.
-- [ ] **Step 5: Lançar gasto:** Valor, O que é, De qual carro (opcional), Data. "Mais opções": é uma entrada de dinheiro, mês a que se refere, valor previsto, descrição.
-- [ ] **Step 6: Financeiro em duas abas:** Fechamento (primeira) e Caixa (a tela de hoje, sem o bloco de despesas fixas). Na ficha do carro: "Anúncios (estimado)" e, se vendido, "Lucro contando os anúncios".
-- [ ] **Step 7: Conferir no navegador** com dados falsos, em 1280 px e 390 px, claro e escuro: loja vazia, só com pendências, tudo certo, fechada, fechada com diferença, sem conexão, e trancar com uma janela aberta. Guardar as imagens no relatório.
-- [ ] **Step 8: Build, tipos e testes verdes.** Commit `feat(financeiro): tela de fechamento do mês`
+- [ ] **Step 2: Ver detalhes:** a conta linha a linha, com [Colocar valor certo] nos previstos do mês, despesas por tipo, carros vendidos, anúncios por carro ("Estimativa: dividimos o gasto entre os carros que os clientes do anúncio viram"), dinheiro parado em estoque e [Imprimir] (`@media print` esconde menu e botões).
+- [ ] **Step 3: Financeiro em duas abas:** Fechamento (primeira) e Caixa (a tela de hoje, sem o bloco de despesas fixas e com a janela nova de gasto). `lancarFixasDoMes` sai. Na ficha do carro: "Anúncios (estimado)" e, se vendido, "Lucro contando os anúncios".
+- [ ] **Step 4: Conferir no navegador** com dados falsos, em 1280 px e 390 px, claro e escuro: loja vazia, só com pendências, tudo certo, fechada, fechada com diferença, sem conexão, e trancar com uma janela aberta. Guardar as imagens no relatório.
+- [ ] **Step 5: Build, tipos e testes verdes.** Commit `feat(financeiro): tela de fechamento do mês`
 
-### Task 7: Publicar e conferir
+### Task 8: Publicar e conferir
 
 Cada passo em produção precisa do ok do João na hora. **Push na `main` publica o site sozinho.**
 
