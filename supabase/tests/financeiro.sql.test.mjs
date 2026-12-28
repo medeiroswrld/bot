@@ -92,7 +92,7 @@ await db.exec(`
     created_at timestamptz not null default now()
   );
   create table public.ad_insights (
-    user_id uuid, ad_id text, spend numeric, impressions int, clicks int, dia date
+    user_id uuid, ad_id text, spend numeric, impressions bigint, clicks bigint, dia date
   );
   create table public.lead_carros (user_id uuid, car_id uuid, lead_id uuid);
   create table public.company_settings (

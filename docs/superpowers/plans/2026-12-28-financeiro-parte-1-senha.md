@@ -401,9 +401,20 @@ Deno.test('gera 6 números, com zero à esquerda, e pula senha fraca', () => {
 
 Cada passo em produção precisa do ok do João na hora. Ordem ajustada pela revisão final: as funções vão antes do banco, porque a `emitir-nf` nova ainda sabe ler `cars.purchase_price`. O site é sempre o último.
 
-- [ ] **Step 1: Tudo verde.** `node supabase/tests/financeiro.sql.test.mjs`, `node supabase/tests/exige2fa.sql.test.mjs`, `node` em `src/lib/*.test.mjs` e `src/context/*.test.mjs`, `node --experimental-strip-types` em `supabase/functions/_shared/*.test.ts`, `npm run build` e `npm run typecheck`.
+- [x] **Step 1: Tudo verde.** `node supabase/tests/financeiro.sql.test.mjs`, `node supabase/tests/exige2fa.sql.test.mjs`, `node` em `src/lib/*.test.mjs` e `src/context/*.test.mjs`, `node --experimental-strip-types` em `supabase/functions/_shared/*.test.ts`, `npm run build` e `npm run typecheck`.
 
-- [ ] **Step 2: Conferir produção, só leitura.**
+- [x] **Step 2: Conferir produção, só leitura.** Feito em 28/12/2026, às 13h30. Repetir as contagens logo antes do Step 4. Resultado:
+  - Nada impede a publicação. `carros_custo` e as tabelas da 140 ainda não existem. `pgcrypto` está em `extensions`.
+  - As três views e a `cria_veiculo_da_troca` são iguais às do repositório, e a 141 foi testada localmente por cima das definições da produção. Nenhuma outra view, função ou tarefa agendada cita os custos.
+  - Gatilhos: só `trg_veiculo_da_troca` em `cars` e `protege_plano` em `company_settings`. `nf_base_modo` não tem valor padrão. `cars` não está na publicação do Realtime.
+  - 147 carros em 4 lojas. Só 1 carro tem valor de compra, nenhum tem observação, nenhum tem custo sem loja. 63 lançamentos e 1 despesa fixa.
+  - 1 loja emite nota. `emitir-nf` (v9) e `admin-metrics` (v40) estão com `verify_jwt` ligado e são iguais às da `main`.
+  - O Postgres registra o texto do comando que falha, mas não os valores enviados pelo site (`log_parameter_max_length_on_error = 0`).
+  - A tabela de histórico de migrações parou em abril, então ela não diz o que já foi aplicado.
+  - **Push na `main` publica o site sozinho** (Vercel). Só juntar no Step 6.
+  - Outra sessão prepara a `142_anuncios_painel.sql` e mexe em `Anuncios.jsx`. A 142 entra depois da 141. Quem publicar por último junta a tela.
+
+  O que foi conferido:
   - A 139 é a última migração aplicada, e `pgcrypto` está no schema `extensions`.
   - As três views estão como na 139 e na 112. Nenhuma outra view ou função criada à mão cita `purchase_price`, `purchase_notes`, `financial_entries` ou `recurring_expenses`.
   - Gatilhos de `cars` (no repositório só existe `trg_veiculo_da_troca`) e tabelas em `pg_publication_tables`.

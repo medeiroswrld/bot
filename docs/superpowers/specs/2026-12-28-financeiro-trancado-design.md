@@ -109,7 +109,7 @@ O que precisa acompanhar a mudança:
 | Lançamentos automáticos de compra e venda | Passam do navegador para um gatilho no banco, com os mesmos `ref` de hoje. |
 | Custos do veículo | Aparece só com a área aberta. |
 
-**O que a equipe ainda consegue saber:** o preço de venda e o valor aceito na troca, que fazem parte da negociação. Além disso, se a loja calcula o imposto sobre a margem, a base que sai na nota revela essa margem a quem lê a nota.
+**O que a equipe ainda consegue saber:** o preço de venda e o valor aceito na troca, que fazem parte da negociação. Além disso, se a loja calcula o imposto sobre a margem, a base que sai na nota revela essa margem a quem lê a nota. A opção "Como a base de cálculo é apurada" só muda com a área aberta (pedido do João em 28/12), para ninguém descobrir o custo trocando a opção e emitindo uma nota de teste.
 
 ## 3. Lançamento por WhatsApp
 
@@ -121,7 +121,7 @@ Pessoa: Certo
 Bot:    Anotado.
 ```
 
-**Quem pode:** a loja cadastra os telefones autorizados dentro da área trancada. Começa com dois.
+**Quem pode:** a loja cadastra nome e telefone de quem pode mandar, em "Quem manda os gastos", dentro da área trancada. Começa com dois. Só esses números lançam.
 
 **Para qual número:** funciona em qualquer número conectado da loja. A recomendação é um chip só do financeiro, fora dos celulares da equipe. No número de vendas, a mensagem não aparece no CRM, mas continua visível nos celulares que usam aquele WhatsApp. Essa escolha não muda a construção.
 
@@ -154,6 +154,43 @@ Conversas antigas desses telefones no CRM não são apagadas. O dono decide se q
 
 ## 4. Fechamento do mês
 
+Pedidos do João em 28/12, depois do desenho aprovado:
+
+- As lojas fecham no Excel. Aqui tem que ser mais fácil: a pessoa resolve o que falta e fecha, sem digitar nem somar o que o sistema já sabe.
+- As contas de todo mês entram sozinhas.
+- O gasto com anúncios entra na conta, dividido por carro.
+
+A tela abre só com isto. O resto fica em "Ver detalhes":
+
+```
+‹  Dezembro  ›                              [Lançar gasto]
+
+Falta resolver (2)
+  Energia elétrica · mês passado R$ 640,00   [Confirmar] [Mudar]
+  Onix 2020 vendido sem valor de compra      [Informar]
+
+Lucro de dezembro
+R$ 11.000,00
+
+[Fechar dezembro]                            Ver detalhes
+```
+
+**Contas de todo mês:**
+
+- *Mesmo valor* (aluguel, internet): entra sozinha, já confirmada.
+- *Muda de valor* (água, luz, telefone): aparece em "Falta resolver" com o valor do mês passado. Só entra na conta depois de confirmada.
+- Imposto é uma conta que muda de valor e vence no mês seguinte.
+- Tirar a conta de um mês não a traz de volta naquele mês.
+
+**Anúncios:**
+
+- O total que a Meta cobrou no mês entra no lucro **daquele mês**, sozinho. Esse dinheiro não volta, mesmo que o carro ainda não tenha sido vendido. Assim o total bate com a cobrança da Meta, e um mês fechado não muda depois.
+- Cada carro mostra a parte dele: o gasto de cada anúncio é dividido entre os clientes que ele trouxe no mês, e a parte de cada cliente entre os carros que ele viu. É **estimativa**, e a tela diz isso.
+- O que não dá para ligar a um carro aparece como "sem carro definido". A soma sempre bate com o total.
+- Se a loja também lançou "Marketing" à mão, o sistema pergunta se é o mesmo gasto, para não contar duas vezes.
+
+### Detalhes da conta
+
 Exemplo com valores inventados:
 
 ```
@@ -167,8 +204,9 @@ Vendas (3 carros)              180.000
 Compra desses carros          -150.000
 Gastos com esses carros         -8.000
 Despesas da loja                -9.000
+Anúncios do mês                 -1.500
 Imposto do mês (previsto)       -2.000
-Lucro                           11.000
+Lucro                            9.500
 
 Dinheiro parado em estoque     410.000
 
@@ -182,6 +220,7 @@ Dinheiro parado em estoque     410.000
 - Despesa e imposto contam no **mês a que se referem**. O vencimento fica guardado à parte. Assim, o imposto de dezembro pago em janeiro reduz o lucro de dezembro.
 - Antes de a guia chegar, o dono pode lançar um valor previsto, marcado como previsto. A guia real o substitui.
 - Carro sem valor de compra fica fora do lucro e aparece como pendência. Tratar como zero mostraria um lucro falso.
+- Entrada, parcela e financiamento de um carro são partes do preço de venda. Contam no Caixa, não somam de novo no lucro.
 - A visão atual de entradas e saídas por mês continua, como "Caixa". Ela responde outra pergunta: quanto dinheiro entrou e saiu.
 
 **Fechar:**
@@ -193,7 +232,7 @@ Dinheiro parado em estoque     410.000
 
 ## 5. Dados
 
-- **`financial_entries` ganha:** mês de referência, vencimento, situação (`para_conferir`, `confirmado`, `descartado`), marca de previsto e ligação com a mensagem. Os lançamentos atuais entram como confirmados, com o mês da própria data.
+- **`financial_entries` ganha:** mês de referência, vencimento, situação (`para_conferir`, `confirmado`, `descartado`), marca de previsto, marca de "não é repetido" e ligação com a mensagem. Os lançamentos atuais entram como confirmados, com o mês da própria data.
 - **Tabelas novas:** `financeiro_acesso`, `financeiro_sessoes`, `financeiro_autorizados`, `financeiro_mensagens`, `financeiro_fechamentos`, `carros_custo`.
 - **Bucket novo e privado:** `financeiro-comprovantes`.
 
@@ -223,6 +262,8 @@ Cada parte funciona sem a seguinte. Banco e tela da parte 1 precisam ser publica
 - As duas pessoas autorizadas só lançam por WhatsApp. Quem tem a senha vê os resultados.
 - Venda por mensagem não marca o carro como vendido.
 - Lançamento atrasado entra no mês aberto, sem mexer no mês fechado.
+- O gasto com anúncios conta no mês em que foi gasto, e não quando o carro é vendido.
+- Conta de valor fixo entra sozinha; conta que muda de valor espera a confirmação.
 
 ## Fica com quem for construir
 
