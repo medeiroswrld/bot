@@ -638,8 +638,8 @@
 
 .lead-kanban-board {
   display: grid;
-  /* São 6 status; com repeat(5) o último caía numa segunda linha sozinho. */
-  grid-template-columns: repeat(6, 1fr);
+  /* São 8 etapas. Em duas linhas de quatro, nenhuma fica escondida. */
+  grid-template-columns: repeat(4, 1fr);
   gap: 14px;
   align-items: stretch;
 }
@@ -699,6 +699,38 @@
 }
 .lead-kanban-car { font-size: 0.82rem; font-weight: 600; color: var(--accent); margin-bottom: 4px; }
 .lead-kanban-meta { font-size: 0.76rem; color: var(--text-secondary); display: flex; flex-direction: column; gap: 2px; }
+.lead-kanban-motivo { font-size: 0.76rem; font-weight: 600; color: #b91c1c; margin-bottom: 4px; }
+.kanban-motivos {
+  display: flex; flex-direction: column; gap: 2px;
+  font-size: 0.74rem; color: var(--text-secondary);
+  padding: 0 4px 10px;
+}
+.selo-qualificado {
+  display: inline-block; margin-bottom: 4px; padding: 1px 7px;
+  font-size: 0.7rem; font-weight: 700; border-radius: 99px;
+  background: #f5f3ff; color: #6d28d9;
+}
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.motivos-perda { display: flex; flex-wrap: wrap; gap: 8px; }
+.motivo-perda {
+  padding: 9px 13px; border-radius: 99px; cursor: pointer;
+  border: 1px solid var(--border); background: transparent;
+  color: var(--text-primary); font-size: 0.84rem; font-weight: 500;
+}
+.motivo-perda:hover { border-color: var(--accent); }
+.motivo-perda.ativo { background: var(--accent); border-color: var(--accent); color: #fff; }
+.qualificacao {
+  margin-bottom: 1.5rem; padding: 0.9rem 1rem;
+  border: 1px solid var(--border); border-radius: 12px;
+}
+.qualificacao-titulo { font-size: 0.85rem; font-weight: 700; margin-bottom: 0.5rem; }
+.qualificacao-titulo span { font-weight: 500; color: var(--text-secondary); }
+.qualificacao-item {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 0.84rem; color: var(--text-secondary); padding: 2px 0;
+}
+.qualificacao-item.feito { color: #059669; }
+.qualificacao-nota { font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.5rem; line-height: 1.4; }
 .empty-column {
   border: 1.5px dashed var(--border);
   border-radius: var(--r-lg);
@@ -942,7 +974,6 @@
   .dashboard-grid,
   .agenda-grid,
   .settings-grid { grid-template-columns: 1fr; }
-  .lead-kanban-board { grid-template-columns: repeat(3, 1fr); }
 }
 @media (max-width: 1024px) {
   .lead-kanban-board { grid-template-columns: repeat(2, 1fr); }
@@ -1019,11 +1050,15 @@
 @media (max-width: 480px) {
   .login-form-container { padding: 1.5rem; }
 }
-@media (max-width: 1400px) {
-  .lead-kanban-board { grid-template-columns: repeat(3, 1fr); }
-  /* Em telas menores as colunas empilham em 2 linhas, então o teto por coluna
-     precisa ser menor pra caber as duas. */
+@media (max-width: 1799px) {
+  /* As colunas empilham em 2 linhas, então o teto por coluna precisa ser menor
+     pra caber as duas. */
   .lead-kanban-column { max-height: 60vh; }
+}
+@media (min-width: 1800px) {
+  /* Tela larga: o funil inteiro numa linha só, usando a largura toda. */
+  .view-content:has(> .lead-kanban-board) { max-width: none; }
+  .lead-kanban-board { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px; }
 }
 
 /* ─── Escolha de plano ────────────────────────────────────────────────────────

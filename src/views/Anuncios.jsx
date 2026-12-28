@@ -3,21 +3,21 @@ import { Megaphone, CheckCircle2, Clock, AlertCircle, Loader2 } from 'lucide-rea
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
 import { mensagemDoErro, situacaoParaLoja } from '../lib/conversoes.js';
+import DesempenhoCarros from './DesempenhoCarros.jsx';
+import { Th, Td, Contagem } from './TabelaDesempenho.jsx';
 
 // Painel de anúncios.
 //
-// Duas perguntas, e só duas: qual anúncio traz COMPRADOR (não conversa), e o
-// sinal está mesmo voltando pra Meta?
+// Três perguntas: qual anúncio traz COMPRADOR (não conversa), que carro atrai
+// esse comprador, e o sinal está mesmo voltando pra Meta?
 //
-// A segunda existe por causa do episódio das notificações: passei rodadas
+// A última existe por causa do episódio das notificações: passei rodadas
 // adivinhando por que nada chegava, quando um contador na tela teria dado a
 // resposta na primeira. Fila que ninguém enxerga é fila que falha em silêncio.
 
-// Nomes escolhidos pelo que o Gerenciador de Eventos reconhece, não pelo que a
-// documentação lista: `QualifiedLead` aparece nos docs mas não existe na
-// interface, e evento com nome desconhecido entra sem servir pra otimização.
 const ROTULO_EVENTO = {
-    LeadSubmitted:    'Qualificado',
+    LeadSubmitted:    'Lead novo',
+    QualifiedLead:    'Qualificado',
     InitiateCheckout: 'Visita agendada',
     Purchase:         'Venda',
 };
@@ -57,6 +57,8 @@ export default function Anuncios() {
     const brl = (v) => dinheiro(v || 0, { min: 2, max: 2 });
     const [carregando, setCarregando] = useState(true);
     const [anuncios, setAnuncios]     = useState([]);
+    const [carros, setCarros]         = useState(null);
+    const [visao, setVisao]           = useState('anuncio');
     const [fila, setFila]             = useState({});
     const [erros, setErros]           = useState([]);
     const [situacao, setSituacao]     = useState(null);
@@ -66,10 +68,11 @@ export default function Anuncios() {
         let vivo = true;
 
         (async () => {
-            const [desempenho, eventos, contas] = await Promise.all([
+            const [desempenho, eventos, contas, porCarro] = await Promise.all([
                 supabase.from('anuncio_desempenho').select('*').order('vendas', { ascending: false }),
                 supabase.from('capi_events').select('status, event_name, ultimo_erro, created_at'),
                 supabase.from('capi_contas').select('ligado, situacao, ultimo_envio_em'),
+                supabase.from('carro_desempenho').select('*').order('interessados', { ascending: false }),
             ]);
 
             if (!vivo) return;
@@ -83,6 +86,8 @@ export default function Anuncios() {
             }
 
             setAnuncios(desempenho.data ?? []);
+            // Sem a 139 não há relatório por carro: o botão nem aparece.
+            setCarros(porCarro.error ? null : porCarro.data ?? []);
             // Sem a 138 a tabela não existe: some o aviso, o resto segue.
             setSituacao(situacaoParaLoja(contas.data));
 
@@ -124,6 +129,7 @@ export default function Anuncios() {
     }
 
     const semNada = anuncios.length === 0;
+    const cada = (v) => (v ? `${brl(v)} cada` : '');
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -169,15 +175,27 @@ export default function Anuncios() {
                 )}
             </div>
 
-            {/* Desempenho por anúncio */}
+            {carros && (
+                <div role="tablist" aria-label="Ver resultado por" style={{ display: 'flex', gap: '0.5rem' }}>
+                    {[['anuncio', 'Por anúncio'], ['carro', 'Por carro']].map(([id, rotulo]) => (
+                        <button key={id} type="button" role="tab" aria-selected={visao === id}
+                            className={`inv-filter-btn ${visao === id ? 'active' : ''}`} onClick={() => setVisao(id)}>
+                            {rotulo}
+                        </button>
+                    ))}
+                </div>
+            )}
+
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-                {semNada ? (
+                {visao === 'carro' && carros ? (
+                    <DesempenhoCarros carros={carros} brl={brl} />
+                ) : semNada ? (
                     <div style={{ padding: '2.5rem 1.5rem', textAlign: 'center' }}>
                         <Megaphone size={32} color="#cbd5e1" style={{ marginBottom: '0.75rem' }} />
                         <p style={{ fontWeight: 600, marginBottom: '0.35rem' }}>Nenhum clique em anúncio ainda</p>
                         <p className="text-muted" style={{ fontSize: '0.85rem', lineHeight: 1.5, maxWidth: 420, margin: '0 auto' }}>
                             Assim que alguém entrar no WhatsApp tocando num anúncio, ele aparece aqui —
-                            com o criativo, quantos viraram proposta e quantos compraram.
+                            com o criativo, quantos qualificaram, visitaram e compraram.
                         </p>
                     </div>
                 ) : (
@@ -185,13 +203,8 @@ export default function Anuncios() {
                         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                             <thead>
                                 <tr style={{ background: 'var(--input-bg)' }}>
-                                    {['Anúncio', 'Gasto', 'Leads', 'Custo/lead', 'Qualificados', 'Vendas', 'Faturamento', 'ROAS'].map((h, i) => (
-                                        <th key={h} style={{
-                                            padding: '0.75rem 1rem', textAlign: i === 0 ? 'left' : 'right',
-                                            fontWeight: 600, color: '#64748b', fontSize: '0.75rem',
-                                            textTransform: 'uppercase', letterSpacing: '0.5px', whiteSpace: 'nowrap',
-                                        }}>{h}</th>
-                                    ))}
+                                    <Th esquerda>Anúncio</Th>
+                                    {['Gasto', 'Leads', 'Qualificados', 'Visitas', 'Vendas', 'Faturamento', 'Margem', 'ROAS'].map(h => <Th key={h}>{h}</Th>)}
                                 </tr>
                             </thead>
                             <tbody>
@@ -203,7 +216,7 @@ export default function Anuncios() {
                                     const organico = a.source_type === 'post';
                                     return (
                                     <tr key={a.source_id} style={{ borderTop: '1px solid var(--border)' }}>
-                                        <td style={{ padding: '0.75rem 1rem' }}>
+                                        <Td esquerda>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
                                                 <p style={{ fontWeight: 600 }}>{a.headline || 'Sem título'}</p>
                                                 <span style={{
@@ -221,27 +234,28 @@ export default function Anuncios() {
                                                     Alcance orgânico — chegou sem clique pago, a Meta não credita
                                                 </p>
                                             )}
-                                        </td>
-                                        {/* Gasto e os derivados mostram "—" quando o custo ainda
-                                            não foi importado. Zero diria "não custou nada", que é
-                                            o oposto de "não sei o custo" — e publicação orgânica
+                                        </Td>
+                                        {/* Gasto e os derivados mostram "—" ou somem quando o custo
+                                            ainda não foi importado. Zero diria "não custou nada", que
+                                            é o oposto de "não sei o custo" — e publicação orgânica
                                             realmente não tem gasto. */}
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>
-                                            {a.gasto > 0 ? brl(a.gasto) : '—'}
-                                        </td>
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right', fontWeight: 600 }}>{a.leads}</td>
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>
-                                            {a.custo_por_lead ? brl(a.custo_por_lead) : '—'}
-                                        </td>
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>{a.qualificados}</td>
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right', fontWeight: 700, color: a.vendas > 0 ? '#059669' : 'inherit' }}>{a.vendas}</td>
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right', fontWeight: 600 }}>
-                                            {a.faturamento > 0 ? brl(a.faturamento) : '—'}
-                                        </td>
-                                        <td style={{ padding: '0.75rem 1rem', textAlign: 'right', fontWeight: 700,
-                                                     color: a.roas >= 1 ? '#059669' : (a.roas > 0 ? '#dc2626' : 'inherit') }}>
-                                            {a.roas ? `${a.roas}x` : '—'}
-                                        </td>
+                                        <Td>{a.gasto > 0 ? brl(a.gasto) : '—'}</Td>
+                                        <Td><Contagem n={a.leads} nota={cada(a.custo_por_lead)} /></Td>
+                                        <Td><Contagem n={a.qualificados} nota={cada(a.custo_por_qualificado)} /></Td>
+                                        <Td><Contagem n={a.visitas} nota={cada(a.custo_por_visita)} /></Td>
+                                        <Td><Contagem n={a.vendas} nota={cada(a.custo_por_venda)} cor={a.vendas > 0 ? '#059669' : undefined} /></Td>
+                                        <Td>{a.faturamento > 0 ? brl(a.faturamento) : '—'}</Td>
+                                        {/* Só entra carro com preço de compra. Dizer quantos ficaram
+                                            de fora evita ler uma margem parcial como se fosse a total. */}
+                                        <Td forte>
+                                            {a.vendas_com_custo > 0 ? brl(a.lucro) : '—'}
+                                            {a.vendas_com_custo > 0 && a.vendas_com_custo < a.vendas && (
+                                                <span className="text-muted" style={{ display: 'block', fontSize: '0.72rem', fontWeight: 400, marginTop: 2 }}>
+                                                    {a.vendas_com_custo} de {a.vendas} vendas
+                                                </span>
+                                            )}
+                                        </Td>
+                                        <Td forte cor={a.roas >= 1 ? '#059669' : (a.roas > 0 ? '#dc2626' : undefined)}>{a.roas ? `${a.roas}x` : '—'}</Td>
                                     </tr>
                                     );
                                 })}
@@ -251,10 +265,9 @@ export default function Anuncios() {
                             Dizer que falta importar é a diferença entre "está quebrado"
                             e "falta um passo de configuração". */}
                         {anuncios.every((a) => !a.gasto) && (
-                            <p className="text-muted" style={{ fontSize: '0.75rem', marginTop: '0.75rem', lineHeight: 1.5 }}>
-                                O custo ainda não foi importado da Meta — por isso gasto, custo por lead e ROAS
-                                aparecem como “—”. Assim que o token de leitura de anúncios estiver configurado,
-                                a importação passa a rodar sozinha toda madrugada.
+                            <p className="text-muted" style={{ fontSize: '0.75rem', padding: '0.75rem 1rem', lineHeight: 1.5 }}>
+                                O gasto ainda não foi importado da Meta, por isso gasto, custo e ROAS aparecem como “—”.
+                                Assim que a Meta liberar a leitura dos anúncios, a importação roda sozinha toda madrugada.
                             </p>
                         )}
                     </div>
@@ -262,22 +275,30 @@ export default function Anuncios() {
             </div>
 
             <p className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.55 }}>
-                <strong>Anúncio</strong> é a entrega paga: carrega o identificador do clique, e só ela
-                vira conversão devolvida pra Meta. <strong>Publicação</strong> é quem chegou pelo post
-                sem passar pelo clique pago — compartilhamento, feed da página, ou visita ao perfil.
-                Duas linhas com o mesmo título costumam ser o mesmo criativo chegando por esses dois
-                caminhos.
+                <strong>Qualificado</strong> é o cliente com carro definido, pagamento ou troca informado, e visita
+                marcada ou simulação pedida. <strong>Margem</strong> é o valor da venda menos o que a loja pagou no
+                carro, e só aparece quando esse valor está preenchido.
             </p>
-            <p className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.55 }}>
-                Isso significa que <strong>parte do resultado do seu anúncio é invisível pra Meta</strong>,
-                mas aparece aqui. Ao comparar o custo por lead do gerenciador com o que você vê nesta
-                tela, some as duas linhas do mesmo criativo — senão o anúncio parece pior do que é.
-            </p>
-            <p className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.55 }}>
-                O custo do anúncio não aparece aqui ainda — ele vive no gerenciador da Meta.
-                Enquanto isso, a coluna que importa é <strong>Vendas</strong>: é ela que diz qual
-                criativo traz comprador, e é exatamente esse sinal que está sendo devolvido pra Meta.
-            </p>
+            {visao === 'carro' ? (
+                <p className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.55 }}>
+                    <strong>Interessado</strong> é quem recebeu a foto do carro, marcou visita ou pediu simulação dele.
+                    O <strong>custo de anúncio por carro é uma estimativa</strong>: o anúncio é da loja, então o custo de
+                    cada cliente é dividido entre os carros que ele viu.
+                </p>
+            ) : (<>
+                <p className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.55 }}>
+                    <strong>Anúncio</strong> é a entrega paga: carrega o identificador do clique, e só ela
+                    vira conversão devolvida pra Meta. <strong>Publicação</strong> é quem chegou pelo post
+                    sem passar pelo clique pago — compartilhamento, feed da página, ou visita ao perfil.
+                    Duas linhas com o mesmo título costumam ser o mesmo criativo chegando por esses dois
+                    caminhos.
+                </p>
+                <p className="text-muted" style={{ fontSize: '0.78rem', lineHeight: 1.55 }}>
+                    Isso significa que <strong>parte do resultado do seu anúncio é invisível pra Meta</strong>,
+                    mas aparece aqui. Ao comparar o custo por lead do gerenciador com o que você vê nesta
+                    tela, some as duas linhas do mesmo criativo — senão o anúncio parece pior do que é.
+                </p>
+            </>)}
         </div>
     );
 }

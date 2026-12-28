@@ -7,6 +7,7 @@ import {
 import { useAppContext } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import { classificarIdade, DIAS_CLIENTE_NOVO } from '../lib/leads.js';
+import { ETAPAS } from '../lib/funil.js';
 import { normalizarTelefone, formatarTelefone } from '../lib/phone.js';
 
 const CAMP_STATUS = {
@@ -18,7 +19,6 @@ const CAMP_STATUS = {
     cancelled: { label: 'Cancelada',  color: '#64748b', bg: '#f1f5f9' },
 };
 
-const LEAD_STATUSES = ['novo', 'atendimento', 'proposta', 'negociacao', 'vendido', 'perdido'];
 const COST_PER_CONV = { MARKETING: 0.40, UTILITY: 0.15, AUTHENTICATION: 0.15 };
 const fmtBRL = (n) => `R$ ${Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -532,10 +532,10 @@ const CampaignWizard = ({ onClose }) => {
 
                         {audienceType === 'leads_by_status' && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                                {LEAD_STATUSES.map(s => (
+                                {Object.keys(ETAPAS).map(s => (
                                     <button key={s} type="button" className={`inv-filter-btn ${statuses.includes(s) ? 'active' : ''}`}
                                         onClick={() => setStatuses(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s])}>
-                                        {s}
+                                        {ETAPAS[s].label}
                                     </button>
                                 ))}
                             </div>

@@ -10,15 +10,7 @@ import TempoRespostaResumo from './TempoRespostaResumo.jsx';
 import { GraficoDeLinha, BarrasDoFunil } from './Graficos.jsx';
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
-
-const STATUS_LABELS = {
-    novo:        { label: 'Novo',           color: '#3b82f6', bg: '#eff6ff' },
-    atendimento: { label: 'Em Atendimento', color: '#d97706', bg: '#fff7ed' },
-    proposta:    { label: 'Proposta',        color: '#b45309', bg: '#fef3c7' },
-    negociacao:  { label: 'Negociação',      color: '#4338ca', bg: '#e0e7ff' },
-    vendido:     { label: 'Vendido',         color: '#059669', bg: '#ecfdf5' },
-    perdido:     { label: 'Perdido',         color: '#dc2626', bg: '#fef2f2' },
-};
+import { ETAPAS } from '../lib/funil.js';
 
 const MetricCard = ({ icon, label, value, color, bg }) => (
     <div className="metric-card card">
@@ -121,9 +113,9 @@ const Dashboard = () => {
     const todayAppts    = appointments.filter(a => a.date === todayStr);
     const availableCars = inventory.filter(c => c.status === 'disponivel').length;
 
-    const leadsByStatus = Object.keys(STATUS_LABELS).map(key => ({
+    const leadsByStatus = Object.keys(ETAPAS).map(key => ({
         key,
-        ...STATUS_LABELS[key],
+        ...ETAPAS[key],
         count: leads.filter(l => l.status === key).length,
     }));
 

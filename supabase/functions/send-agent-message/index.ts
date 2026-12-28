@@ -5,6 +5,7 @@ import { enviarSocial, enviarImagemSocial, enviarVideoSocial } from '../_shared/
 import { paraEnvio } from '../_shared/imagemUrl.ts';
 import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { buildCors } from '../_shared/cors.ts';
+import { anotarCarroDoLead } from '../_shared/carroDoLead.ts';
 
 /**
  * Traduz a recusa da Meta para uma frase que diga o que fazer.
@@ -165,6 +166,9 @@ serve(async (req) => {
       .single();
 
     if (carErr || !carro) return jsonResponse({ error: 'Veículo não encontrado' }, 404);
+
+    const erroCarro = await anotarCarroDoLead(adminClient, conv.user_id, String(conv.customer_phone), carro.id);
+    if (erroCarro) console.warn('[SAM] não anotei o carro de interesse:', erroCarro);
 
     const { data: cfg } = await adminClient
       .from('company_settings')

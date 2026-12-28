@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase.js';
 import { kmInteiro } from '../lib/numero.js';
+import { camposDoFunil } from '../lib/funil.js';
 
 const AppContext = createContext();
 
@@ -10,6 +11,39 @@ export const formatDateStr = (dateStr) => {
   const d = new Date(dateStr + 'T00:00:00');
   return d.toLocaleDateString('pt-BR');
 };
+
+// Uma linha de `leads` (com o embed de `cars`) no formato que as telas usam.
+// Fora do componente para a carga inicial e o tempo real usarem a MESMA
+// conversão — antes, o lead que chegava ao vivo vinha por outro mapa.
+const mapearLead = (l) => ({
+    id: l.id,
+    name: l.name,
+    phone: l.phone || '',
+    email: l.email || '',
+    car: l.cars ? `${l.cars.brand} ${l.cars.model} ${l.cars.version}` : 'Busca genérica',
+    status: l.status,
+    source: l.source || 'manual',
+    client_type: l.client_type || null,
+    notes: l.notes || '',
+    date: l.created_at,
+    sold_car_id: l.sold_car_id || null,
+    sold_at: l.sold_at || null,
+    birth_date: l.birth_date || '',
+    ...camposDoFunil(l),
+    family_info: l.family_info || '',
+    occupation: l.occupation || '',
+    recreation_info: l.recreation_info || '',
+    financial_info: l.financial_info || '',
+    trade_in_model: l.trade_in_model || '',
+    trade_in_year: l.trade_in_year || '',
+    trade_in_km: l.trade_in_km || '',
+    trade_in_ownership_time: l.trade_in_ownership_time || '',
+    trade_in_owner_rating: l.trade_in_owner_rating || '',
+    trade_in_payment_preference: l.trade_in_payment_preference || '',
+    trade_in_difference_payment: l.trade_in_difference_payment || '',
+    trade_in_extra_info: l.trade_in_extra_info || '',
+    avatar: l.name.charAt(0).toUpperCase()
+  });
 
 const EMPTY_DATA = {
   company: {
@@ -293,35 +327,7 @@ export const AppProvider = ({ children }) => {
         if ((data ?? []).length < PAGINA) break;
       }
 
-      const mapped = (dbLeads || []).map(l => ({
-        id: l.id,
-        name: l.name,
-        phone: l.phone || '',
-        email: l.email || '',
-        car: l.cars ? `${l.cars.brand} ${l.cars.model} ${l.cars.version}` : 'Busca genérica',
-        status: l.status,
-        source: l.source || 'manual',
-        client_type: l.client_type || null,
-        notes: l.notes || '',
-        date: l.created_at,
-        sold_car_id: l.sold_car_id || null,
-        sold_at: l.sold_at || null,
-        birth_date: l.birth_date || '',
-        city: 'Não informada',
-        family_info: l.family_info || '',
-        occupation: l.occupation || '',
-        recreation_info: l.recreation_info || '',
-        financial_info: l.financial_info || '',
-        trade_in_model: l.trade_in_model || '',
-        trade_in_year: l.trade_in_year || '',
-        trade_in_km: l.trade_in_km || '',
-        trade_in_ownership_time: l.trade_in_ownership_time || '',
-        trade_in_owner_rating: l.trade_in_owner_rating || '',
-        trade_in_payment_preference: l.trade_in_payment_preference || '',
-        trade_in_difference_payment: l.trade_in_difference_payment || '',
-        trade_in_extra_info: l.trade_in_extra_info || '',
-        avatar: l.name.charAt(0).toUpperCase()
-      }));
+      const mapped = (dbLeads || []).map(mapearLead);
 
       setLeads(mapped);
     } catch (err) {
@@ -1303,6 +1309,9 @@ export const AppProvider = ({ children }) => {
             chassi:     veiculo.chassi || null,
             color:      veiculo.color || null,
             mileage:    veiculo.km !== '' && veiculo.km != null ? kmInteiro(veiculo.km) : undefined,
+            // Só quando informado: em branco não apaga o que já estava lá. Não
+            // vira despesa no caixa, porque a compra é antiga.
+            ...(Number(veiculo.purchase_price) > 0 ? { purchase_price: Number(veiculo.purchase_price) } : {}),
           } : {}),
           // Troca entra separada do comprador: existe venda com troca e sem
           // dado de comprador preenchido, e o inverso tambem. Amarrar as duas
@@ -1774,20 +1783,7 @@ export const AppProvider = ({ children }) => {
 
       if (error) throw error;
 
-      const mapped = {
-        id: newLead.id,
-        name: newLead.name,
-        phone: newLead.phone || '',
-        email: newLead.email || '',
-        car: newLead.cars ? `${newLead.cars.brand} ${newLead.cars.model} ${newLead.cars.version}` : 'Busca genérica',
-        status: newLead.status,
-        notes: newLead.notes || '',
-        date: newLead.created_at,
-        city: 'Não informada',
-        avatar: newLead.name.charAt(0).toUpperCase()
-      };
-
-      setLeads(prev => [mapped, ...prev]);
+      setLeads(prev => [mapearLead(newLead), ...prev]);
       addToast('Lead cadastrado com sucesso.', 'success');
     } catch (error) {
       console.error('[LEADS] Erro ao cadastrar:', error);
@@ -1844,25 +1840,44 @@ export const AppProvider = ({ children }) => {
     return { inseridos: inseridos.length };
   };
 
-  const updateLeadStatus = async (id, newStatus) => {
-    if (!user?.id) return;
+  const LEAD_COM_CARRO = '*, cars!car_id (brand, model, version)';
+  const trocarLead = (linha) => setLeads(prev => prev.map(l => l.id === linha.id ? mapearLead(linha) : l));
+
+  // Devolve true quando salvou. `motivo` é obrigatório pra "perdido": sem ele
+  // o banco recusa (migration 139).
+  const updateLeadStatus = async (id, newStatus, motivo = null) => {
+    if (!user?.id) return false;
     try {
-      const { error } = await supabase
+      const { data: linha, error } = await supabase
         .from('leads')
-        .update({ 
+        .update({
           status: newStatus,
+          ...(newStatus === 'perdido' ? { motivo_perda: motivo } : {}),
           updated_at: new Date().toISOString()
         })
         .eq('id', id)
-        .eq('user_id', user.id);
+        .eq('user_id', user.id)
+        .select(LEAD_COM_CARRO)
+        .single();
 
       if (error) throw error;
 
-      setLeads(prev => prev.map(l => l.id === id ? { ...l, status: newStatus } : l));
+      trocarLead(linha);
+      return true;
     } catch (error) {
       console.error('[LEADS] Erro ao atualizar status:', error);
       addToast('Erro ao atualizar status do lead.', 'error');
+      return false;
     }
+  };
+
+  // Marcar ou desmarcar visita mexe na etapa do lead (migration 139), e isso
+  // acontece no banco: sem buscar de novo, o quadro mostraria a etapa velha.
+  const atualizarLeadDoTelefone = async (telefone) => {
+    const ids = leads.filter(l => mesmoTelefone(l.phone, telefone)).map(l => l.id);
+    if (!ids.length) return;
+    const { data: linhas } = await supabase.from('leads').select(LEAD_COM_CARRO).in('id', ids);
+    (linhas ?? []).forEach(trocarLead);
   };
 
   const updateLead = async (id, updates) => {
@@ -1889,16 +1904,23 @@ export const AppProvider = ({ children }) => {
       if (updates.trade_in_payment_preference !== undefined) dbUpdates.trade_in_payment_preference = updates.trade_in_payment_preference || null;
       if (updates.trade_in_difference_payment !== undefined) dbUpdates.trade_in_difference_payment = updates.trade_in_difference_payment || null;
       if (updates.trade_in_extra_info !== undefined)         dbUpdates.trade_in_extra_info         = updates.trade_in_extra_info || null;
+      if (updates.cidade !== undefined)       dbUpdates.cidade       = updates.cidade || null;
+      if (updates.prazo_compra !== undefined) dbUpdates.prazo_compra = updates.prazo_compra || null;
+      if (updates.car_id !== undefined)       dbUpdates.car_id       = updates.car_id || null;
 
-      const { error } = await supabase
+      // Devolve a linha porque o banco pode ter mudado a etapa: preencher o que
+      // faltava qualifica o lead.
+      const { data: linha, error } = await supabase
         .from('leads')
         .update(dbUpdates)
         .eq('id', id)
-        .eq('user_id', user.id);
+        .eq('user_id', user.id)
+        .select(LEAD_COM_CARRO)
+        .single();
 
       if (error) throw error;
 
-      setLeads(prev => prev.map(l => l.id === id ? { ...l, ...updates } : l));
+      trocarLead(linha);
       addToast('Informações do lead salvas.', 'success');
     } catch (error) {
       console.error('[LEADS] Erro ao atualizar:', error);
@@ -1969,6 +1991,7 @@ export const AppProvider = ({ children }) => {
 
       setAppointments(prev => [...prev, mapped]);
       addToast('Novo agendamento criado com sucesso.', 'success');
+      atualizarLeadDoTelefone(mapped.phone);
     } catch (error) {
       console.error('[AGENDA] Erro ao criar agendamento:', error);
       addToast('Erro ao criar agendamento.', 'error');
@@ -1989,6 +2012,7 @@ export const AppProvider = ({ children }) => {
       if (error) throw error;
 
       setAppointments(prev => prev.map(a => a.id === id ? { ...a, status: newStatus } : a));
+      atualizarLeadDoTelefone(appointments.find(a => a.id === id)?.phone);
 
       const statusLabels = { agendado: 'Agendado', confirmado: 'Confirmado', realizado: 'Realizado', cancelado: 'Cancelado', ausente: 'Não Compareceu' };
       addToast(`Status atualizado para ${statusLabels[newStatus] || newStatus}.`, 'info');
@@ -2037,6 +2061,7 @@ export const AppProvider = ({ children }) => {
 
       setAppointments(prev => prev.filter(a => a.id !== id));
       addToast('Agendamento removido.', 'info');
+      atualizarLeadDoTelefone(appointments.find(a => a.id === id)?.phone);
     } catch (error) {
       console.error('[AGENDA] Erro ao excluir:', error);
       addToast('Erro ao excluir agendamento.', 'error');
@@ -2143,12 +2168,13 @@ export const AppProvider = ({ children }) => {
       name: raw.name,
       phone: raw.phone || '',
       email: raw.email || '',
-      car: 'Busca genérica', // join não disponível no realtime payload
+      // `car` fica de fora: o aviso não traz o nome do carro, e pôr "Busca
+      // genérica" aqui apagaria o que já está na tela.
       status: raw.status,
       notes: raw.notes || '',
       date: raw.created_at,
       birth_date: raw.birth_date || '',
-      city: 'Não informada',
+      ...camposDoFunil(raw),
       avatar: (raw.name || '?').charAt(0).toUpperCase()
     });
 

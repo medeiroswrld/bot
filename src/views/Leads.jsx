@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import {
-    Search, List, LayoutGrid, X, Phone, MessageSquare, Users, Trash2, Upload, Archive
+    Search, List, LayoutGrid, X, Phone, MessageSquare, Users, Trash2, Upload, Archive, CheckCircle2, Circle
 } from 'lucide-react';
 import { useAppContext, formatDateStr } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import ImportContacts from './ImportContacts.jsx';
 import { classificarIdade, IDADE_ROTULO, DIAS_CLIENTE_NOVO } from '../lib/leads.js';
+import {
+    ETAPAS as STATUS_MAP, MOTIVOS_PERDA, OUTRO_MOTIVO, QUEM_QUALIFICOU,
+    motivoFinal, contarMotivos, itensDaRegra, temVisita,
+} from '../lib/funil.js';
 
 const ConfirmModal = ({ message, onConfirm, onCancel }) => (
     <div className="modal-overlay" onClick={onCancel}>
@@ -24,17 +28,67 @@ const ConfirmModal = ({ message, onConfirm, onCancel }) => (
 // Cards renderizados por coluna antes do "ver mais".
 const CARDS_POR_COLUNA = 25;
 
-const STATUS_MAP = {
-    novo: { label: 'Novo', bg: '#eff6ff', color: '#3b82f6', dot: '#3b82f6' },
-    atendimento: { label: 'Em Atendimento', bg: '#fff7ed', color: '#d97706', dot: '#f59e0b' },
-    proposta: { label: 'Proposta', bg: '#fef3c7', color: '#b45309', dot: '#d97706' },
-    negociacao: { label: 'Negociação', bg: '#e0e7ff', color: '#4338ca', dot: '#6366f1' },
-    vendido: { label: 'Vendido', bg: '#ecfdf5', color: '#059669', dot: '#10b981' },
-    perdido: { label: 'Perdido', bg: '#fef2f2', color: '#dc2626', dot: '#ef4444' },
+// "Perdido" só sai daqui com motivo. É a única hora em que alguém sabe por quê.
+const MotivoPerdaModal = ({ lead, onConfirm, onCancel }) => {
+    const [motivo, setMotivo] = useState('');
+    const [texto, setTexto] = useState('');
+    const pronto = motivoFinal(motivo, texto);
+    return (
+        <div className="modal-overlay" onClick={onCancel}>
+            <div className="modal-content modal-sm" role="dialog" aria-labelledby="titulo-perda" onClick={e => e.stopPropagation()}>
+                <div className="modal-header">
+                    <h2 id="titulo-perda">Por que perdemos?</h2>
+                    <button className="close-btn" aria-label="Fechar" onClick={onCancel}><X size={24} /></button>
+                </div>
+                <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '1rem' }}>{lead?.name}</p>
+                <div className="motivos-perda" role="radiogroup" aria-labelledby="titulo-perda">
+                    {MOTIVOS_PERDA.map(m => (
+                        <button key={m} type="button" role="radio" aria-checked={motivo === m}
+                            className={`motivo-perda ${motivo === m ? 'ativo' : ''}`} onClick={() => setMotivo(m)}>
+                            {m}
+                        </button>
+                    ))}
+                </div>
+                {motivo === OUTRO_MOTIVO && (
+                    <div className="form-group" style={{ marginTop: '1rem' }}>
+                        <label htmlFor="motivo-outro">O que aconteceu?</label>
+                        <input id="motivo-outro" type="text" autoFocus maxLength={120} value={texto} onChange={e => setTexto(e.target.value)} />
+                    </div>
+                )}
+                <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', marginTop: '1.25rem' }}>
+                    <button className="btn-secondary" onClick={onCancel}>Cancelar</button>
+                    <button className="btn-primary" disabled={!pronto} onClick={() => onConfirm(pronto)}>Marcar como perdido</button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// O que falta para o lead contar como qualificado. A regra vive no banco (139);
+// aqui ela aparece escrita, pra equipe saber o que perguntar.
+const Qualificacao = ({ lead, visitou }) => {
+    const itens = itensDaRegra(lead, visitou);
+    const data = lead.qualificado_em && formatDateStr(lead.qualificado_em);
+    return (
+        <div className="qualificacao">
+            <p className="qualificacao-titulo">
+                {data ? `Qualificado em ${data}` : 'Para virar qualificado'}
+                {data && <span> · {QUEM_QUALIFICOU[lead.qualificado_por] ?? 'cumpriu a regra'}</span>}
+            </p>
+            {itens.map(i => (
+                <p key={i.texto} className={`qualificacao-item ${i.feito ? 'feito' : ''}`}>
+                    {i.feito ? <CheckCircle2 size={15} /> : <Circle size={15} />} {i.texto}
+                </p>
+            ))}
+            {lead.qualificado_por === 'recusado' && (
+                <p className="qualificacao-nota">A equipe voltou este lead, então ele não qualifica sozinho. Para qualificar, mude o status.</p>
+            )}
+        </div>
+    );
 };
 
 const LeadDrawer = ({ lead, onClose, onStatusChange }) => {
-    const { updateLead } = useAppContext();
+    const { updateLead, inventory, appointments, soldCars } = useAppContext();
     const [savedField, setSavedField] = useState(null);
 
     // Origem buscada aqui, e não junto da lista de leads, de propósito: a lista
@@ -71,7 +125,6 @@ const LeadDrawer = ({ lead, onClose, onStatusChange }) => {
     // Interesse e compra são coisas diferentes: é comum o cliente procurar um
     // carro e levar outro. Mostrar os dois lado a lado é o que revela isso — e
     // é a diferença entre "o que atraiu" e "o que fechou".
-    const { soldCars } = useAppContext();
     const carroComprado = lead.sold_car_id
         ? (soldCars || []).find(c => c.id === lead.sold_car_id)
         : null;
@@ -97,7 +150,6 @@ const LeadDrawer = ({ lead, onClose, onStatusChange }) => {
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', marginBottom: '2rem' }}>
                         {[
                             ['Telefone', lead.phone],
-                            ['Cidade', lead.city],
                             ['Interesse', lead.car],
                             ...(comprou ? [['Comprou', comprou]] : []),
                             ['Renda Declarada', lead.income],
@@ -144,6 +196,34 @@ const LeadDrawer = ({ lead, onClose, onStatusChange }) => {
                                 <option key={key} value={key}>{val.label}</option>
                             ))}
                         </select>
+                        {lead.status === 'perdido' && lead.motivo_perda && (
+                            <p style={{ fontSize: '0.8rem', color: '#b91c1c', marginTop: 6 }}>Motivo: {lead.motivo_perda}</p>
+                        )}
+                    </div>
+
+                    {!['vendido', 'perdido'].includes(lead.status) && (
+                        <Qualificacao lead={lead} visitou={temVisita(lead, appointments)} />
+                    )}
+
+                    <div className="form-group">
+                        <label htmlFor="lead-carro">Carro de interesse</label>
+                        <select id="lead-carro" value={lead.car_id || ''} onChange={e => updateLead(lead.id, { car_id: e.target.value })}>
+                            <option value="">Ainda não definido</option>
+                            {/* O carro pode já ter saído do estoque: sem esta opção o campo pareceria vazio. */}
+                            {lead.car_id && !(inventory || []).some(c => c.id === lead.car_id) && <option value={lead.car_id}>{lead.car}</option>}
+                            {(inventory || []).filter(c => c.status !== 'arquivado' || c.id === lead.car_id).map(c => (
+                                <option key={c.id} value={c.id}>{[c.brand, c.model, c.version, c.year].filter(Boolean).join(' ')}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                        {[['cidade', 'Cidade', 'Onde mora'], ['prazo_compra', 'Quando quer comprar', 'Ex: este mês']].map(([campo, rotulo, exemplo]) => (
+                            <div className="form-group" key={campo}>
+                                <label htmlFor={`lead-${campo}`}>{rotulo}</label>
+                                <input id={`lead-${campo}`} type="text" key={lead[campo]} defaultValue={lead[campo]} placeholder={exemplo}
+                                    onBlur={e => { if (e.target.value.trim() !== lead[campo]) updateLead(lead.id, { [campo]: e.target.value.trim() }); }} />
+                            </div>
+                        ))}
                     </div>
 
                     <div style={{ marginBottom: '1.5rem' }}>
@@ -257,7 +337,11 @@ const Leads = () => {
     const [search, setSearch] = useState('');
     const [filterStatus, setFilterStatus] = useState('todos');
     const [view, setView] = useState('kanban');
-    const [selectedLead, setSelectedLead] = useState(null);
+    // Guarda só o id: o lead muda enquanto a ficha está aberta (o banco qualifica
+    // sozinho), e uma cópia mostraria o dado velho.
+    const [abertoId, setAbertoId] = useState(null);
+    const selectedLead = abertoId ? leads.find(l => l.id === abertoId) ?? null : null;
+    const [perdendoId, setPerdendoId] = useState(null);
     const [draggedId, setDraggedId] = useState(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState(null);
     const [mostrarImportados, setMostrarImportados] = useState(false);
@@ -276,7 +360,7 @@ const Leads = () => {
     const handleDeleteLead = (id) => { setConfirmDeleteId(id); };
     const confirmDelete = () => {
         deleteLead(confirmDeleteId);
-        if (selectedLead?.id === confirmDeleteId) setSelectedLead(null);
+        if (abertoId === confirmDeleteId) setAbertoId(null);
         setConfirmDeleteId(null);
         addToast('Lead excluído.', 'success');
     };
@@ -302,10 +386,15 @@ const Leads = () => {
         return matchSearch && matchStatus && matchOrigem && matchIdade;
     });
 
+    const mudarStatus = async (id, newStatus, motivo) => {
+        const ok = await updateLeadStatus(id, newStatus, motivo);
+        if (ok) addToast(`Lead atualizado para "${STATUS_MAP[newStatus]?.label}".`, 'info');
+    };
+    // Todo caminho pra "perdido" passa por aqui: arrastar, tabela e ficha.
     const handleStatusChange = (id, newStatus) => {
-        updateLeadStatus(id, newStatus);
-        addToast(`Lead atualizado para "${STATUS_MAP[newStatus]?.label}".`, 'info');
-        if (selectedLead?.id === id) setSelectedLead(prev => ({ ...prev, status: newStatus }));
+        if (leads.find(l => l.id === id)?.status === newStatus) return;
+        if (newStatus === 'perdido') setPerdendoId(id);
+        else mudarStatus(id, newStatus);
     };
 
     const handleDragStart = (e, id) => { setDraggedId(id); e.dataTransfer.effectAllowed = 'move'; };
@@ -315,7 +404,8 @@ const Leads = () => {
         if (draggedId) { handleStatusChange(draggedId, newStatus); setDraggedId(null); }
     };
 
-    const statusOrder = ['novo', 'atendimento', 'proposta', 'negociacao', 'vendido', 'perdido'];
+    const statusOrder = Object.keys(STATUS_MAP);
+    const motivos = contarMotivos(filtered);
 
     return (
         <div className="view-content">
@@ -382,7 +472,7 @@ const Leads = () => {
                                 return (
                                     <tr key={lead.id}>
                                         <td>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }} onClick={() => setSelectedLead(lead)}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }} onClick={() => setAbertoId(lead.id)}>
                                                 <div className="item-avatar">{lead.avatar}</div>
                                                 <div>
                                                     <p className="lead-name">{lead.name}</p>
@@ -402,7 +492,7 @@ const Leads = () => {
                                         </td>
                                         <td data-label="Ações">
                                             <div className="table-actions">
-                                                <button className="action-icon-btn" onClick={() => setSelectedLead(lead)} title="Ver detalhes"><Users size={16} /></button>
+                                                <button className="action-icon-btn" onClick={() => setAbertoId(lead.id)} title="Ver detalhes"><Users size={16} /></button>
                                                 <button className="action-icon-btn whatsapp" title="Enviar mensagem" onClick={() => addToast('Simulação: Abrindo WhatsApp...', 'info')}><MessageSquare size={16} /></button>
                                                 <button className="action-icon-btn" title="Excluir lead" onClick={e => { e.stopPropagation(); handleDeleteLead(lead.id); }} style={{ color: '#ef4444' }}><Trash2 size={16} /></button>
                                             </div>
@@ -435,12 +525,17 @@ const Leads = () => {
                                     <h3>{info.label}</h3>
                                     <span className="column-count">{items.length}</span>
                                 </div>
+                                {statusKey === 'perdido' && motivos.length > 0 && (
+                                    <p className="kanban-motivos">
+                                        {motivos.slice(0, 3).map(([m, n]) => <span key={m}><strong>{n}</strong> {m}</span>)}
+                                    </p>
+                                )}
                                 <div className="lead-kanban-col-body">
                                     {visiveis.map(lead => (
                                         <div key={lead.id} className="lead-kanban-card card"
                                             draggable
                                             onDragStart={e => handleDragStart(e, lead.id)}
-                                            onClick={() => setSelectedLead(lead)}
+                                            onClick={() => setAbertoId(lead.id)}
                                             style={{ cursor: 'pointer' }}>
                                             <div className="lead-kanban-header">
                                                 <strong>{lead.name}</strong>
@@ -450,9 +545,16 @@ const Leads = () => {
                                                 </div>
                                             </div>
                                             <p className="lead-kanban-car">{lead.car}</p>
+                                            {/* Na coluna "Qualificado" seria repetição. */}
+                                            {lead.qualificado_em && !['qualificado', 'vendido', 'perdido'].includes(lead.status) && (
+                                                <span className="selo-qualificado">Qualificado</span>
+                                            )}
+                                            {lead.status === 'perdido' && lead.motivo_perda && (
+                                                <p className="lead-kanban-motivo">{lead.motivo_perda}</p>
+                                            )}
                                             <div className="lead-kanban-meta">
                                                 <span>{lead.phone}</span>
-                                                <span>{lead.city}</span>
+                                                {lead.cidade && <span>{lead.cidade}</span>}
                                                 <span>{formatDateStr(lead.date)}</span>
                                             </div>
                                         </div>
@@ -476,7 +578,14 @@ const Leads = () => {
                 </div>
             )}
 
-            {selectedLead && <LeadDrawer lead={selectedLead} onClose={() => setSelectedLead(null)} onStatusChange={handleStatusChange} />}
+            {selectedLead && <LeadDrawer lead={selectedLead} onClose={() => setAbertoId(null)} onStatusChange={handleStatusChange} />}
+            {perdendoId && (
+                <MotivoPerdaModal
+                    lead={leads.find(l => l.id === perdendoId)}
+                    onCancel={() => setPerdendoId(null)}
+                    onConfirm={(motivo) => { mudarStatus(perdendoId, 'perdido', motivo); setPerdendoId(null); }}
+                />
+            )}
             {confirmDeleteId && (
                 <ConfirmModal
                     message="Tem certeza que deseja excluir este lead? Essa ação não pode ser desfeita."

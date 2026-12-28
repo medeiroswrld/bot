@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0';
 import { sendMessage, sendMessageComId, sendImage, sendVideo, resolveWhatsAppToken, sendListaInterativa, sendCatalogo } from '../_shared/whatsapp.ts';
 import { enviarSocial, enviarImagemSocial, enviarVideoSocial } from '../_shared/social.ts';
+import { anotarCarroDoLead } from '../_shared/carroDoLead.ts';
 import { paraEnvio } from '../_shared/imagemUrl.ts';
 import { dinheiro, numero } from '../_shared/dinheiro.ts';
 import { maskName } from '../_shared/maskPII.ts';
@@ -386,7 +387,7 @@ const TOOLS = [
   {
     name: 'save_lead_qualification',
     description:
-      'Use SEMPRE que descobrir naturalmente uma informação relevante do cliente durante a conversa: estado civil/filhos (family), profissão/ocupação (occupation), uso do carro/hobbies (recreation), ou capacidade financeira/forma de pagamento (financial). Não precisa ter as 4 ao mesmo tempo — vai salvando aos poucos. NÃO faça perguntas só pra preencher; só salve quando a informação surgir naturalmente.',
+      'Use SEMPRE que descobrir naturalmente uma informação relevante do cliente durante a conversa: estado civil/filhos (family), profissão/ocupação (occupation), uso do carro/hobbies (recreation), capacidade financeira/forma de pagamento (financial), cidade onde mora (cidade) ou quando pretende comprar (prazo_compra). Não precisa ter tudo ao mesmo tempo — vai salvando aos poucos. NÃO faça perguntas só pra preencher; só salve quando a informação surgir naturalmente.',
     input_schema: {
       type: 'object',
       properties: {
@@ -394,6 +395,8 @@ const TOOLS = [
         occupation: { type: 'string', description: 'Profissão, área de atuação. Ex: "engenheiro civil"' },
         recreation: { type: 'string', description: 'Uso do carro, hobbies. Ex: "vai usar pra passeio em família aos fins de semana"' },
         financial:  { type: 'string', description: 'Forma de pagamento, orçamento. Ex: "à vista até 80 mil" ou "financiamento, tem 20 mil de entrada"' },
+        cidade:       { type: 'string', description: 'Cidade onde o cliente mora, SÓ se ele disser. Ex: "Sorocaba"' },
+        prazo_compra: { type: 'string', description: 'Quando pretende comprar, SÓ se ele disser. Ex: "este mês", "só ano que vem"' },
       },
     },
   },
@@ -1534,12 +1537,15 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
         .from('leads')
         .update({
           name: nomeCompleto,
-          status: 'proposta',
+          simulacao_em: new Date().toISOString(),
           notes: notasAtuais,
           ...(veiculoId ? { car_id: veiculoId } : {}),
           updated_at: new Date().toISOString(),
         })
         .eq('id', existing.id);
+      // Por aqui, e não junto do update: quem já está em negociação ou vendido
+      // não volta pra proposta por pedir outra simulação.
+      await avancarFunil(supabase, userId, customerPhone, 'proposta', log);
       return { sucesso: true, lead_id: existing.id, mensagem: 'Dados de financiamento registrados.' };
     }
 
@@ -1553,6 +1559,7 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
         car_id: veiculoId,
         notes: notasFinanciamento,
         status: 'proposta',
+        simulacao_em: new Date().toISOString(),
       })
       .select()
       .single();
@@ -1996,6 +2003,8 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
     }
     const resolvedCarId = String(car.id);
     log.debug('carro carregado', { action: 'enviar_midia_carro', car });
+    const erroCarro = await anotarCarroDoLead(supabase, userId, customerPhone, resolvedCarId);
+    if (erroCarro) log.warn('não anotei o carro de interesse', { action: 'enviar_midia_carro', carId: resolvedCarId, error: erroCarro });
 
     const carName = [car.brand, car.model].filter(Boolean).join(' ') || 'veículo';
     const videoUrl: string | null = car.video_url;
@@ -2246,6 +2255,8 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
     if (String(input.occupation ?? '').trim()) map.occupation      = String(input.occupation).trim();
     if (String(input.recreation ?? '').trim()) map.recreation_info = String(input.recreation).trim();
     if (String(input.financial ?? '').trim())  map.financial_info  = String(input.financial).trim();
+    if (String(input.cidade ?? '').trim())       map.cidade       = String(input.cidade).trim();
+    if (String(input.prazo_compra ?? '').trim()) map.prazo_compra = String(input.prazo_compra).trim();
     if (Object.keys(map).length === 0) return { sucesso: false, mensagem: 'Nada para salvar.' };
 
     try {
@@ -2291,8 +2302,9 @@ REGRA QUE VALE MAIS QUE A DE CIMA: se o cliente disser que não está vendo, que
   }
 
   if (name === 'save_trade_in_evaluation') {
-    // Dado do carro de troca sendo salvo = troca em cima da mesa = PROPOSTA.
-    await avancarFunil(supabase, userId, customerPhone, 'proposta', log);
+    // Contar do carro de troca não é pedir proposta: ela vem com a avaliação
+    // (avaliar_troca) ou com a simulação. Antes, só citar o carro já pulava
+    // o lead por cima de qualificado e agendado.
     const map: Record<string, string> = {};
     if (String(input.model ?? '').trim())              map.trade_in_model = String(input.model).trim();
     if (String(input.year ?? '').trim())               map.trade_in_year = String(input.year).trim();
@@ -2664,9 +2676,12 @@ function notaDeAnuncio(
 // do carro de troca. É o sinal de que ele saiu de "estou olhando" pra "quero
 // saber quanto fica", e é essa a linha que o lojista quer ver no Kanban.
 const ORDEM_FUNIL: Record<string, number> = {
-  novo: 0, atendimento: 1, proposta: 2, negociacao: 3, vendido: 4,
+  novo: 0, atendimento: 1, qualificado: 2, agendado: 3, proposta: 4, negociacao: 5, vendido: 6,
 };
 
+// Qualificado e agendado NÃO são escritos aqui: quem decide é o banco (migration
+// 139), pra regra ser a mesma quando a visita é marcada pelo vendedor na agenda.
+//
 // Avança o lead no funil — e NUNCA o puxa de volta.
 //
 // Sem a comparação de ordem, um cliente em "negociação" que pedisse outra
@@ -3557,7 +3572,7 @@ abaixo conflitar com elas, siga o que está aqui.
     SEM filtro antes de responder — a loja quase sempre tem mais opções.
 11. CHAMAR A TOOL É O QUE VALE — escrever que fez NÃO faz nada acontecer.
     - Cliente respondeu sobre família, filhos, profissão, uso do carro ou forma de
-      pagamento? Chame save_lead_qualification NESTA MESMA resposta, antes do texto.
+      pagamento, ou contou de que cidade é ou quando quer comprar? Chame save_lead_qualification NESTA MESMA resposta, antes do texto.
       Ex.: cliente diz "tenho 3 filhos, é pra família" → save_lead_qualification({ family: "casado, 3 filhos, carro pra família" }).
     - Vai escrever que fala com o gerente/superior? Então chame chamar_atendente
       NESTA MESMA resposta. Sem a tool, ninguém do outro lado é avisado e o cliente

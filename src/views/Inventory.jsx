@@ -686,6 +686,10 @@ const SellModal = ({ car, onClose, onConfirm }) => {
         km:         car?.km ?? car?.mileage ?? '',
     });
     const setV = (campo, valor) => setVeiculo((v) => ({ ...v, [campo]: valor }));
+    // Sem quanto pagou, não há margem. 1 de 101 carros tinha esse dado, então
+    // pergunta aqui, sem travar a venda.
+    const [custo, setCusto] = useState('');
+    const pedeCusto = !(Number(car?.purchase_price) > 0);
 
     // Lista curta dos candidatos a comprador. Sem busca, os mais recentes —
     // venda quase sempre é de quem falou com a loja nos últimos dias. Com
@@ -830,7 +834,7 @@ const SellModal = ({ car, onClose, onConfirm }) => {
             addToast('CPF do comprador inválido.', 'error');
             return;
         }
-        onConfirm(car.id, salePrice, saleDate, sellerName, comprador, veiculo, leadId);
+        onConfirm(car.id, salePrice, saleDate, sellerName, comprador, pedeCusto ? { ...veiculo, purchase_price: custo } : veiculo, leadId);
     };
 
     return (
@@ -852,6 +856,15 @@ const SellModal = ({ car, onClose, onConfirm }) => {
                         <label>Valor Fechado ({simbolo})</label>
                         <input type="number" value={salePrice} onChange={e => setSalePrice(Number(e.target.value))} />
                     </div>
+                    {pedeCusto && (
+                        <div className="form-group">
+                            <label htmlFor="venda-custo">Quanto a loja pagou neste carro ({simbolo})</label>
+                            <input id="venda-custo" type="number" min="0" placeholder="Opcional" value={custo} onChange={e => setCusto(e.target.value)} />
+                            <small style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>
+                                Serve para calcular a margem. O cliente não vê, e não lança despesa no caixa.
+                            </small>
+                        </div>
+                    )}
                     <div className="form-group">
                         <label>Data da Venda</label>
                         <input type="date" value={saleDate} onChange={e => setSaleDate(e.target.value)} />
