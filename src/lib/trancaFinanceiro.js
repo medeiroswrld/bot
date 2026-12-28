@@ -11,8 +11,17 @@ const BLOQUEIO_MAX_MIN = 15;
 // Texto, nunca número: "012345" perderia o zero.
 export const limparSenha = (texto) => String(texto ?? '').replace(/\D/g, '').slice(0, 6);
 
+export const SEM_CONEXAO = 'Sem conexão. Tente de novo.';
+
+// Sem resposta do banco a senha não foi conferida: não precisa digitar outra vez.
+export const mantemSenha = (mensagem) => mensagem === SEM_CONEXAO;
+
+export const conferirSenhasNovas = (nova, repetida) => (
+  nova === repetida ? null : 'As senhas novas não são iguais.'
+);
+
 export function mensagemDaTentativa(resposta, agora) {
-  if (!resposta) return 'Sem conexão. Tente de novo.';
+  if (!resposta) return SEM_CONEXAO;
   if (resposta.motivo === 'nova_invalida') return 'Escolha outra senha. Essa é fácil de adivinhar.';
   if (resposta.bloqueado_ate) {
     // O teto segura o computador com relógio atrasado, que contaria horas.
@@ -44,6 +53,27 @@ export function comCusto(carro, custos) {
   if (!custo) return carro;
   return { ...carro, purchase_price: custo.valor, purchase_notes: custo.observacoes };
 }
+
+export const temCusto = (carro) => carro?.purchase_price != null || carro?.purchase_notes != null;
+
+// Tira os campos em vez de zerar: ausente, a gravação não toca no que está guardado.
+export function semCusto(carro) {
+  if (!carro) return carro;
+  const resto = { ...carro };
+  delete resto.purchase_price;
+  delete resto.purchase_notes;
+  return resto;
+}
+
+// Trancado o valor não vem, então `custo_informado` é o que diz que já existe.
+export const pedeCustoNaVenda = (carro) => !carro?.custo_informado && !(Number(carro?.purchase_price) > 0);
+
+// Relatórios pedidos com a área trancada: o banco ainda pode estar aberto (o
+// trancar vai depois da tela, ou não chegou), então os valores saem aqui também.
+export const anuncioSemCusto = (linha) => ({
+  ...linha, lucro: 0, vendas_com_custo: 0, lucro_apos_anuncio: null,
+});
+export const desempenhoSemCusto = (linha) => ({ ...linha, purchase_price: null, margem: null });
 
 // Para o banco, zero ou menos é "apague", então vale como o campo vazio.
 // `aberto` só pode ser verdadeiro quando quem salva viu o valor guardado.
@@ -108,6 +138,15 @@ export const visaoDaTranca = (estado) => ({
   aberto: estado.aberto,
   trancado: estado.carregando || estado.erro || (estado.temSenha && !estado.aberto),
   carregando: estado.carregando,
+  semConexao: estado.erro,
   expiraEm: estado.expiraEm,
   fechouSozinho: estado.fechouSozinho,
 });
+
+// O que o portão do Financeiro mostra. Carregando vem antes: nesse momento a
+// área também está trancada, mas ainda não se sabe se há senha.
+export function telaDoPortao(tranca) {
+  if (tranca.carregando) return 'carregando';
+  if (tranca.semConexao) return 'semConexao';
+  return tranca.trancado ? 'senha' : 'aberto';
+}

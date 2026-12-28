@@ -3,6 +3,7 @@ import { Plus, Trash2, Lock } from 'lucide-react';
 import { useAppContext } from '../context/AppContext.jsx';
 import { contaDoVeiculo, sugestoes } from '../lib/financeiro.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
+import { comCusto } from '../lib/trancaFinanceiro.js';
 
 // Custos de um veículo, em estoque ou já vendido.
 //
@@ -11,7 +12,7 @@ import { useDinheiro } from '../lib/useDinheiro.js';
 // documentação) entram no mesmo lugar. Separar em duas telas faria a segunda
 // nunca ser usada.
 const CustosDoVeiculo = ({ car }) => {
-    const { financialEntries, addFinancialEntry, removeFinancialEntry } = useAppContext();
+    const { financialEntries, addFinancialEntry, removeFinancialEntry, tranca, custos } = useAppContext();
     const { dinheiro } = useDinheiro();
     const brl = (v) => dinheiro(v || 0, { min: 2, max: 2 });
     const [aberto, setAberto] = useState(false);
@@ -23,7 +24,10 @@ const CustosDoVeiculo = ({ car }) => {
         data: new Date().toISOString().slice(0, 10),
     });
 
-    const conta = contaDoVeiculo(car, financialEntries);
+    // Sem aviso: quem não tem a senha não precisa saber o que há aqui.
+    if (tranca.trancado) return null;
+
+    const conta = contaDoVeiculo(comCusto(car, custos), financialEntries);
     const opcoes = sugestoes('despesa', true, financialEntries);
 
     const lancar = async () => {

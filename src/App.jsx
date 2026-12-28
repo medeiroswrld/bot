@@ -7,6 +7,7 @@ import {
   ChevronDown, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import './App.css';
+import PortaoFinanceiro, { AvisoFinanceiroAberto } from './views/PortaoFinanceiro.jsx';
 
 import { AppProvider, useAppContext } from './context/AppContext.jsx';
 import { precisaDesafio } from './lib/doisFatores.js';
@@ -244,6 +245,7 @@ const Sidebar = ({ aberta = false, onFechar = () => {}, recolhida = false, onAlt
 
       {/* Footer */}
       <div className="sidebar-footer">
+        <AvisoFinanceiroAberto />
         <a
           className="sidebar-footer-btn suporte-btn"
           href={suporteHref}
@@ -678,7 +680,7 @@ const AuthenticatedApp = () => {
               <Route path="/"              element={<Dashboard />} />
               <Route path="/estoque"       element={<Inventory />} />
               <Route path="/vendidos"      element={<SoldCars />} />
-            <Route path="/financeiro" element={<Financeiro />} />
+            <Route path="/financeiro" element={<PortaoFinanceiro><Financeiro /></PortaoFinanceiro>} />
             <Route path="/anuncios"   element={<Anuncios />} />
               <Route path="/leads"         element={<Leads />} />
               <Route path="/agenda"        element={<Agenda />} />

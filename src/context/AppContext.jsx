@@ -2196,6 +2196,7 @@ export const AppProvider = ({ children }) => {
     trancarFinanceiro,
     usouFinanceiro,
     trocarSenhaFinanceiro,
+    lerTranca,
     financialEntries,
     addFinancialEntry,
     removeFinancialEntry,

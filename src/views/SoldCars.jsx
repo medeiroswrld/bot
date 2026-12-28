@@ -6,6 +6,7 @@ import { useModelosContrato, SeletorModelo } from '../lib/useModelosContrato.jsx
 import CustosDoVeiculo from './CustosDoVeiculo.jsx';
 import { grande, miniatura } from '../lib/imagemUrl.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
+import { semCusto, temCusto } from '../lib/trancaFinanceiro.js';
 
 // Par rotulo/valor. Valor ausente vira travessao em vez de sumir: espaco vazio
 // mostra que o dado FALTA, e e assim que a loja descobre o que nao coletou.
@@ -257,11 +258,13 @@ const DetailDrawer = ({ car, onClose }) => {
 };
 
 const SoldCars = () => {
-    const { soldCars } = useAppContext();
+    const { soldCars, tranca } = useAppContext();
     const { dinheiro } = useDinheiro();
     const [search, setSearch] = useState('');
     const [filterMonth, setFilterMonth] = useState('todos');
     const [viewCar, setViewCar] = useState(null);
+    // A ficha aberta é uma cópia do carro: trancou, o custo sai dela.
+    if (tranca.trancado && temCusto(viewCar)) setViewCar(semCusto(viewCar));
 
     const availableMonths = [...new Set(soldCars.map(c => (c.sold_at || '').substring(0, 7)))].filter(Boolean).sort().reverse();
 

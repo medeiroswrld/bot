@@ -3,6 +3,8 @@ import { Megaphone, CheckCircle2, Clock, AlertCircle, Loader2 } from 'lucide-rea
 import { supabase } from '../lib/supabase.js';
 import { useDinheiro } from '../lib/useDinheiro.js';
 import { mensagemDoErro, situacaoParaLoja } from '../lib/conversoes.js';
+import { anuncioSemCusto, desempenhoSemCusto } from '../lib/trancaFinanceiro.js';
+import { useAppContext } from '../context/AppContext.jsx';
 import DesempenhoCarros from './DesempenhoCarros.jsx';
 import { Th, Td, Contagem } from './TabelaDesempenho.jsx';
 
@@ -54,6 +56,7 @@ const Cartao = ({ status, quantidade }) => {
 
 export default function Anuncios() {
     const { dinheiro } = useDinheiro();
+    const { tranca } = useAppContext();
     const brl = (v) => dinheiro(v || 0, { min: 2, max: 2 });
     const [carregando, setCarregando] = useState(true);
     const [anuncios, setAnuncios]     = useState([]);
@@ -63,6 +66,16 @@ export default function Anuncios() {
     const [erros, setErros]           = useState([]);
     const [situacao, setSituacao]     = useState(null);
     const [erroTela, setErroTela]     = useState('');
+
+    // Abriu ou trancou: as linhas na memória são do outro estado.
+    const [areaAberta, setAreaAberta] = useState(tranca.aberto);
+    if (areaAberta !== tranca.aberto) {
+        setAreaAberta(tranca.aberto);
+        setAnuncios([]);
+        setCarros(null);
+        setErroTela('');
+        setCarregando(true);
+    }
 
     useEffect(() => {
         let vivo = true;
@@ -85,9 +98,11 @@ export default function Anuncios() {
                 return;
             }
 
-            setAnuncios(desempenho.data ?? []);
+            const linhas = desempenho.data ?? [];
+            setAnuncios(tranca.trancado ? linhas.map(anuncioSemCusto) : linhas);
             // Sem a 139 não há relatório por carro: o botão nem aparece.
-            setCarros(porCarro.error ? null : porCarro.data ?? []);
+            const porLinha = porCarro.error ? null : porCarro.data ?? [];
+            setCarros(tranca.trancado && porLinha ? porLinha.map(desempenhoSemCusto) : porLinha);
             // Sem a 138 a tabela não existe: some o aviso, o resto segue.
             setSituacao(situacaoParaLoja(contas.data));
 
@@ -106,8 +121,9 @@ export default function Anuncios() {
             setCarregando(false);
         })();
 
+        // Resposta pedida antes de abrir ou trancar é descartada.
         return () => { vivo = false; };
-    }, []);
+    }, [tranca.aberto, tranca.trancado]);
 
     if (carregando) {
         return (

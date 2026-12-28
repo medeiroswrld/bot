@@ -206,6 +206,20 @@ await caso('loja sem senha: a primeira leitura falha, a segunda abre COM os valo
   abertoComValores(tela);
 });
 
+await caso('tentar de novo: a loja sem senha sai do sem conexão e abre com os valores', async (abrirTela) => {
+  banco = novoBanco({ temSenha: false, estadoFalha: 2 });
+  const tela = await abrirTela();
+  await esperar(60);
+  assert.equal(tela.atual.tranca.semConexao, true);
+  await tela.atual.lerEstado(); // falha outra vez
+  await esperar(20);
+  assert.equal(tela.atual.tranca.semConexao, true);
+  await tela.atual.lerEstado();
+  await esperar();
+  assert.equal(tela.atual.tranca.semConexao, false);
+  abertoComValores(tela);
+});
+
 await caso('loja sem senha, conexão normal: termina com valores e não fica buscando', async (abrirTela) => {
   banco = novoBanco({ temSenha: false });
   const tela = await abrirTela();

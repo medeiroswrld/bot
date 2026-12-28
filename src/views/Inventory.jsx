@@ -14,6 +14,7 @@ import { useDinheiro } from '../lib/useDinheiro.js';
 import { supabase } from '../lib/supabase.js';
 import { miniatura, cartao, grande } from '../lib/imagemUrl.js';
 import { prepararImagem, ehHeic } from '../lib/imagem.js';
+import { comCusto, semCusto, temCusto, pedeCustoNaVenda } from '../lib/trancaFinanceiro.js';
 import MatchFoundModal from './MatchFoundModal.jsx';
 
 const CarPlaceholder = () => (
@@ -176,10 +177,10 @@ const ConsultaPlacaModal = ({ onClose, onAdicionar }) => {
 };
 
 const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
-    const { addToast } = useAppContext();
+    const { addToast, tranca, custos } = useAppContext();
     const { simbolo } = useDinheiro();
     const [form, setForm] = useState(car ? {
-        ...car,
+        ...(tranca.trancado ? semCusto(car) : comCusto(car, custos)),
         price: car.price != null ? Number(car.price).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) : '',
         km:    car.km    != null ? Number(car.km).toLocaleString('pt-BR',    { maximumFractionDigits: 0 }) : '',
         vehicle_type: car.vehicle_type || 'carro',
@@ -188,6 +189,14 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
         video: car.video_url ? { url: car.video_url } : null,
     } : { ...EMPTY_CAR, ...(inicial ?? {}) });
     const [errors, setErrors] = useState({});
+    // Trancou com o formulário aberto: o que veio do banco sai dele. No carro
+    // novo não há o que tirar, só o que a pessoa digitou.
+    const [viuTrancado, setViuTrancado] = useState(tranca.trancado);
+    if (viuTrancado !== tranca.trancado) {
+        setViuTrancado(tranca.trancado);
+        if (isEdit && tranca.trancado) setForm(semCusto);
+    }
+    const custoGuardado = tranca.trancado && Boolean(car?.custo_informado);
     // Vindo da consulta por placa, o campo já nasce preenchido e não reconsulta.
     const [placa, setPlaca] = useState(inicial?.placa ?? '');
     const [buscandoPlaca, setBuscandoPlaca] = useState(false);
@@ -549,7 +558,9 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
                         {/* Quanto a loja PAGOU. Sem isto nao existe lucro real, nem a
                             linha de compra no financeiro, nem base de calculo pra nota
                             fiscal de usado — que incide sobre a margem. */}
-                        <div className="form-group"><label>Valor de compra</label><input type="number" step="0.01" value={form.purchase_price} onChange={e => handleChange('purchase_price', e.target.value)} placeholder="Quanto a loja pagou" /></div>
+                        <div className="form-group"><label>Valor de compra</label>{custoGuardado
+                            ? <p style={{ padding: '10px 0', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Já informado</p>
+                            : <input type="number" step="0.01" value={form.purchase_price ?? ''} onChange={e => handleChange('purchase_price', e.target.value)} placeholder="Quanto a loja pagou" />}</div>
                         <div className="form-group"><label>Ano do modelo</label><input type="number" value={form.model_year} onChange={e => handleChange('model_year', e.target.value)} placeholder="2021" /></div>
                         <div className="form-group"><label>Chassi</label><input type="text" value={form.chassi} onChange={e => handleChange('chassi', e.target.value.toUpperCase())} placeholder="Vem da consulta por placa" style={{ fontFamily: 'monospace' }} /></div>
                         <div className="form-group"><label>Renavam</label><input type="text" value={form.renavam} onChange={e => handleChange('renavam', e.target.value)} placeholder="Preenchimento manual" /></div>
@@ -604,7 +615,7 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
                         </div>
 
                         <div className="form-group" style={{ marginTop: '0.5rem' }}>
-                            <label>Observações da compra</label>
+                            <label>{custoGuardado ? 'Acrescentar observação' : 'Observações da compra'}</label>
                             <textarea rows={2} value={form.purchase_notes || ''}
                                 onChange={e => handleChange('purchase_notes', e.target.value)}
                                 placeholder="Banco, parcelas em aberto, combinados, estado na entrada..." />
@@ -689,7 +700,7 @@ const SellModal = ({ car, onClose, onConfirm }) => {
     // Sem quanto pagou, não há margem. 1 de 101 carros tinha esse dado, então
     // pergunta aqui, sem travar a venda.
     const [custo, setCusto] = useState('');
-    const pedeCusto = !(Number(car?.purchase_price) > 0);
+    const pedeCusto = pedeCustoNaVenda(car);
 
     // Lista curta dos candidatos a comprador. Sem busca, os mais recentes —
     // venda quase sempre é de quem falou com a loja nos últimos dias. Com
@@ -1232,7 +1243,9 @@ const ContratoModal = ({ carro, venda, onClose }) => {
     );
 };
 
-const DetailDrawer = ({ car, onClose }) => {
+const DetailDrawer = ({ car: carro, onClose }) => {
+    const { custos } = useAppContext();
+    const car = comCusto(carro, custos);
     const { dinheiro, numero } = useDinheiro();
     const images = car.images?.length > 0 ? car.images : [];
     const [activeImg, setActiveImg] = useState(0);
@@ -1373,7 +1386,7 @@ const ConfirmModal = ({ message, onConfirm, onCancel }) => (
 
 
 const Inventory = () => {
-    const { inventory, addInventoryCar, updateInventoryCar, removeInventoryCar, sellCar, arquivarCarro, waitingListTemplateReady, notifyWaitingListMatch, companySettings, addToast } = useAppContext();
+    const { inventory, addInventoryCar, updateInventoryCar, removeInventoryCar, sellCar, arquivarCarro, waitingListTemplateReady, notifyWaitingListMatch, companySettings, addToast, tranca } = useAppContext();
     const { dinheiro, numero } = useDinheiro();
     const [search, setSearch] = useState('');
     const [filterStatus, setFilterStatus] = useState('todos');
@@ -1386,6 +1399,13 @@ const Inventory = () => {
     const [viewCar, setViewCar] = useState(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState(null);
     const [matchModalData, setMatchModalData] = useState(null);
+
+    // Estes três são cópias do carro, com o custo de quando foram abertas.
+    if (tranca.trancado) {
+        if (temCusto(viewCar)) setViewCar(semCusto(viewCar));
+        if (temCusto(editCar)) setEditCar(semCusto(editCar));
+        if (temCusto(sellCarObj)) setSellCarObj(semCusto(sellCarObj));
+    }
 
     const arquivados = inventory.filter(c => c.status === 'arquivado').length;
 
@@ -1489,7 +1509,8 @@ const Inventory = () => {
         // Contrato so faz sentido com nome e CPF: sem isso sairia um documento
         // cheio de linha em branco, pior que nao oferecer.
         if (comprador?.buyer_name && comprador?.buyer_cpf) {
-            setContratoDe({ carro: { ...carro, ...comprador }, venda: { ...comprador, salePrice: price, saleDate: date, sellerName: seller } });
+            // O contrato não usa o custo, então a cópia não o guarda.
+            setContratoDe({ carro: semCusto({ ...carro, ...comprador }), venda: { ...comprador, salePrice: price, saleDate: date, sellerName: seller } });
         }
     };
 

@@ -4,6 +4,8 @@ import {
   limparSenha, mensagemDaTentativa, expirou, deveRenovar, comCusto, custoParaGravar,
   limiteLocal, camposDeCusto, estadoDaResposta, estadoDoErro, fechar, visaoDaTranca,
   relogioValendo, ultimaRenovacaoDe, ESTADO_INICIAL,
+  SEM_CONEXAO, telaDoPortao, mantemSenha, conferirSenhasNovas, semCusto, temCusto, pedeCustoNaVenda,
+  anuncioSemCusto, desempenhoSemCusto,
 } from './trancaFinanceiro.js';
 
 let ok = 0;
@@ -106,7 +108,7 @@ caso('antes de o banco responder, está trancado', () => {
 
 caso('loja sem senha fica aberta e sem prazo', () => {
   const v = visaoDaTranca(estadoDaResposta({ tem_senha: false, aberto: true, expira_em: null }, agora));
-  assert.deepEqual(v, { temSenha: false, aberto: true, trancado: false, carregando: false, expiraEm: null, fechouSozinho: false });
+  assert.deepEqual(v, { temSenha: false, aberto: true, trancado: false, carregando: false, semConexao: false, expiraEm: null, fechouSozinho: false });
   assert.equal(relogioValendo(estadoDaResposta({ tem_senha: false, aberto: true }, agora)), false);
 });
 
@@ -145,6 +147,59 @@ caso('zero ou menos só apaga o que foi carregado, como o campo vazio', () => {
     assert.deepEqual(camposDeCusto({ purchase_price: zero }, guardado, false), { purchase_price: null }); // trancado
     assert.deepEqual(camposDeCusto({ purchase_price: zero }, guardado, true), { purchase_price: 0 });
   }
+});
+
+caso('o portão mostra um de quatro estados', () => {
+  const tela = (estado) => telaDoPortao(visaoDaTranca(estado));
+  assert.equal(tela(ESTADO_INICIAL), 'carregando');
+  assert.equal(tela(estadoDoErro({ code: '42501' })), 'semConexao');
+  assert.equal(tela(estadoDaResposta({ tem_senha: true, aberto: false }, agora)), 'senha');
+  assert.equal(tela(estadoDaResposta({ tem_senha: true, aberto: true }, agora)), 'aberto');
+  assert.equal(tela(estadoDaResposta({ tem_senha: false, aberto: true }, agora)), 'aberto'); // loja sem senha
+});
+
+caso('só a falta de conexão mantém a senha digitada', () => {
+  assert.equal(mensagemDaTentativa(null, agora), SEM_CONEXAO);
+  assert.equal(mantemSenha(SEM_CONEXAO), true);
+  assert.equal(mantemSenha('Senha errada.'), false);
+  assert.equal(mantemSenha(''), false);
+});
+
+caso('as senhas novas precisam ser iguais', () => {
+  assert.equal(conferirSenhasNovas('012345', '012345'), null);
+  assert.equal(conferirSenhasNovas('012345', '012346'), 'As senhas novas não são iguais.');
+});
+
+caso('o carro perde os campos de custo, e o resto fica', () => {
+  const carro = { id: 'a', price: 10, custo_informado: true, purchase_price: 5, purchase_notes: 'n' };
+  assert.deepEqual(semCusto(carro), { id: 'a', price: 10, custo_informado: true });
+  assert.equal(carro.purchase_price, 5); // não muda o original
+  assert.equal(semCusto(null), null);
+  assert.equal(temCusto(carro), true);
+  assert.equal(temCusto({ purchase_notes: 'n' }), true);
+  assert.equal(temCusto(semCusto(carro)), false);
+  assert.equal(temCusto({ purchase_price: null, purchase_notes: null }), false);
+  assert.equal(temCusto(null), false);
+  // Sem as chaves, a gravação não toca no que está guardado.
+  assert.deepEqual(camposDeCusto(semCusto(carro), undefined, false), {});
+});
+
+caso('a venda só pergunta o custo de quem não tem', () => {
+  assert.equal(pedeCustoNaVenda({}), true);
+  assert.equal(pedeCustoNaVenda({ purchase_price: 0 }), true);
+  assert.equal(pedeCustoNaVenda({ custo_informado: true }), false); // trancado: sabe que há
+  assert.equal(pedeCustoNaVenda({ purchase_price: '50' }), false); // antes da 141
+});
+
+caso('relatório de anúncios pedido trancado não guarda lucro, margem nem custo', () => {
+  assert.deepEqual(
+    anuncioSemCusto({ vendas: 2, faturamento: 100, lucro: 40, vendas_com_custo: 2, lucro_apos_anuncio: 30 }),
+    { vendas: 2, faturamento: 100, lucro: 0, vendas_com_custo: 0, lucro_apos_anuncio: null },
+  );
+  assert.deepEqual(
+    desempenhoSemCusto({ car_id: 'c', price: 9, purchase_price: 5, margem: 4 }),
+    { car_id: 'c', price: 9, purchase_price: null, margem: null },
+  );
 });
 
 console.log(`\n${ok} casos ok`);
