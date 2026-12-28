@@ -4,8 +4,9 @@
 //   node supabase/tests/financeiro.sql.test.mjs
 //
 // O esqueleto do Supabase é criado aqui: auth.users, auth.mfa_factors,
-// auth.uid(), auth.jwt(), os papéis, o pgcrypto no schema extensions e uma
-// tabela cars mínima. A 064, a 065 e a 140 entram inteiras.
+// auth.uid(), auth.jwt(), os papéis, o pgcrypto no schema extensions e as
+// tabelas mínimas que as views leem. A 064, a 065, a 088, a 140 e a 141 entram
+// inteiras.
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { readFileSync } from 'node:fs';
@@ -15,6 +16,10 @@ const ler = (nome) => readFileSync(new URL(`../migrations/${nome}`, import.meta.
 const m064 = ler('064_financeiro.sql');
 const m065 = ler('065_despesas_fixas.sql');
 const m140 = ler('140_senha_do_financeiro.sql');
+const m088 = ler('088_troca_nao_derruba_venda.sql');
+const m141 = ler('141_custo_protegido.sql');
+// O gatilho da troca nasceu na 079; a 088 só trocou a função.
+const gatilhoTroca = ler('079_veiculo_da_troca.sql').match(/create trigger trg_veiculo_da_troca[^;]+;/)[0];
 
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -57,7 +62,56 @@ await db.exec(`
   revoke all on function public.mfa_ok() from public, anon;
   grant execute on function public.mfa_ok() to authenticated, service_role;
 
-  create table public.cars (id uuid primary key default gen_random_uuid(), user_id uuid);
+  -- As colunas que a 088 e as três views usam, com os nomes reais.
+  create table public.cars (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references auth.users(id),
+    brand text not null, model text, version text,
+    year int not null, model_year int, color text, mileage int,
+    plate text, chassi text, renavam text, vehicle_type text, description text,
+    price numeric not null, status text,
+    purchase_notes text,
+    created_at timestamptz not null default now(),
+    sold_at timestamptz, sold_price numeric,
+    origem_troca_de uuid references public.cars(id) on delete set null,
+    trade_in_plate text, trade_in_brand text, trade_in_model text, trade_in_year text,
+    trade_in_color text, trade_in_chassi text, trade_in_renavam text,
+    trade_in_km int, trade_in_value numeric,
+    buyer_cpf text, buyer_cep text, buyer_uf text, buyer_municipio text, ncm text
+  );
+  create table public.leads (
+    id uuid primary key default gen_random_uuid(), user_id uuid, phone text, status text,
+    qualificado_em timestamptz, sold_car_id uuid references public.cars(id), car_id uuid
+  );
+  create table public.ad_referrals (
+    user_id uuid, source_id text, source_type text, headline text,
+    lead_id uuid, ctwa_clid text, created_at timestamptz not null default now()
+  );
+  create table public.appointments (
+    user_id uuid, customer_phone text, car_id uuid, status text,
+    created_at timestamptz not null default now()
+  );
+  create table public.ad_insights (
+    user_id uuid, ad_id text, spend numeric, impressions int, clicks int, dia date
+  );
+  create table public.lead_carros (user_id uuid, car_id uuid, lead_id uuid);
+  create table public.company_settings (
+    user_id uuid primary key, nf_ncm text, nf_cst text, nf_icms_aliquota numeric,
+    nf_base_modo text, nf_cfop text
+  );
+  create function public.chave_telefone(p text) returns text language sql immutable as
+    $$ select regexp_replace(p, '\\D', '', 'g') $$;
+
+  -- A mesma regra "é da sua loja" da produção, para as views terem o que respeitar.
+  do $$
+  declare t text;
+  begin
+    foreach t in array array['cars','leads','ad_referrals','appointments','ad_insights',
+                             'lead_carros','company_settings'] loop
+      execute format('alter table public.%I enable row level security', t);
+      execute format('create policy da_loja on public.%I for all using (user_id = auth.uid()) with check (user_id = auth.uid())', t);
+    end loop;
+  end $$;
 `);
 
 await db.exec(m064);
@@ -68,6 +122,8 @@ await db.exec(`grant all on public.financial_entries, public.recurring_expenses 
 // Idempotente: roda duas vezes.
 await db.exec(m140);
 await db.exec(m140);
+await db.exec(m088);
+await db.exec(gatilhoTroca);
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -88,6 +144,22 @@ await db.exec(`
   insert into public.recurring_expenses (user_id, categoria, valor) values
     ('${A}', 'Internet', 10), ('${B}', 'Internet', 20);
 `);
+
+// Carros que já existiam quando a 141 chegou: é deles que a cópia cuida.
+const CARRO_COM_CUSTO = 'dddddddd-0000-4000-8000-000000000001';
+const VENDIDO_COM_CUSTO = CARRO_COM_CUSTO;
+const CARRO_CUSTO_ZERO = 'dddddddd-0000-4000-8000-000000000002';
+const CARRO_SEM_CUSTO = 'dddddddd-0000-4000-8000-000000000003';
+await db.exec(`
+  insert into public.cars (id, user_id, brand, model, year, price, status, sold_price, sold_at,
+                           purchase_price, purchase_notes) values
+    ('${CARRO_COM_CUSTO}', '${A}', 'VW', 'Gol', 2018, 62000, 'sold', 60000, now(), 48000, 'comprado do vizinho'),
+    ('${CARRO_CUSTO_ZERO}', '${A}', 'GM', 'Onix', 2019, 50000, 'available', null, null, 0, ''),
+    ('${CARRO_SEM_CUSTO}', '${A}', 'Ford', 'Ka', 2017, 40000, 'available', null, null, null, null);
+  insert into public.company_settings (user_id) values ('${A}');
+`);
+await db.exec(m141);
+await db.exec(m141);
 
 // Roda `fn` como o PostgREST rodaria: papel + claims do JWT.
 const como = async (papel, claims, fn) => {
@@ -172,7 +244,7 @@ await caso('as tabelas novas têm RLS e a mesma policy de 2FA da 136', async () 
   const p = await q(`
     select tablename, permissive, roles::text, cmd from pg_policies
      where policyname = 'exige_2fa' order by tablename`);
-  assert.deepEqual(p, ['financeiro_acesso', 'financeiro_sessoes'].map((tablename) =>
+  assert.deepEqual(p, ['carros_custo', 'financeiro_acesso', 'financeiro_sessoes'].map((tablename) =>
     ({ tablename, permissive: 'RESTRICTIVE', roles: '{authenticated}', cmd: 'ALL' })));
   const rls = await q(`select relrowsecurity from pg_class
     where oid in ('public.financeiro_acesso'::regclass, 'public.financeiro_sessoes'::regclass)`);
@@ -304,6 +376,277 @@ await caso('sem session_id no token não abre nada', async () => {
     assert.equal((await um(`select public.financeiro_liberado() ok`)).ok, false);
     await assert.rejects(db.query(`select public.financeiro_abrir('048213')`), /Não autenticado/);
   });
+});
+
+// ── 141: o valor de compra ──────────────────────────────────────────────────
+await definir(A, '048213'); // fecha as sessões que sobraram da 140
+
+const custoDe = (id) => um(`select valor::float8 valor, observacoes from public.carros_custo where car_id = $1`, [id]);
+const carro = (id) => um(`select * from public.cars where id = $1`, [id]);
+const abrir = () => chamar(A, S1, `financeiro_abrir('048213')`);
+const trancar = () => sessao(A, S1, () => q(`select public.financeiro_trancar()`));
+// Cadastra como o navegador: só os campos informados.
+const cadastrar = (uid, sid, extra = {}) => sessao(uid, sid, () => {
+  const c = { user_id: uid, brand: 'Fiat', model: 'Argo', year: 2020, price: 70000, status: 'available', ...extra };
+  const k = Object.keys(c);
+  return um(`insert into public.cars (${k}) values (${k.map((_, i) => `$${i + 1}`)}) returning *`, Object.values(c));
+});
+const editar = (uid, sid, id, campo, valor) =>
+  sessao(uid, sid, () => q(`update public.cars set ${campo} = $2 where id = $1`, [id, valor]));
+const lancamentos = (ref) => q(
+  `select user_id, car_id, tipo, categoria, valor::float8 valor, descricao, data::text data, origem, ref
+     from public.financial_entries where ref = $1`, [ref]);
+
+await caso('cópia: todo custo maior que zero foi guardado e saiu de cars', async () => {
+  assert.deepEqual(await um(`select count(*)::int n, sum(valor)::int total from public.carros_custo where valor > 0`), { n: 1, total: 48000 });
+  assert.equal((await um(`select count(*)::int n from public.cars where purchase_price is not null or purchase_notes is not null`)).n, 0);
+  assert.equal((await um(`select custo_informado c from public.cars where id = $1`, [CARRO_COM_CUSTO])).c, true);
+});
+
+await caso('cópia: observação guardada; custo zero e sem custo não criam linha', async () => {
+  assert.deepEqual(await custoDe(CARRO_COM_CUSTO), { valor: 48000, observacoes: 'comprado do vizinho' });
+  for (const id of [CARRO_CUSTO_ZERO, CARRO_SEM_CUSTO]) {
+    assert.equal(await custoDe(id), undefined);
+    assert.equal((await carro(id)).custo_informado, false);
+  }
+});
+
+await caso('equipe trancada: cadastra com custo, não vê de volta', async () => {
+  await sessao(A, S1, async () => {
+    const c = await um(`insert into public.cars (user_id, brand, model, year, price, purchase_price, status)
+                        values ($1,'Fiat','Uno',2015,30000,22000,'available') returning *`, [A]);
+    assert.equal(c.purchase_price, null);
+    assert.equal(c.custo_informado, true);
+    assert.equal((await q(`select * from public.carros_custo`)).length, 0);
+  });
+  assert.equal(Number((await um(`select valor from public.carros_custo order by atualizado_em desc limit 1`)).valor), 22000);
+});
+
+await caso('equipe trancada não troca nem apaga custo existente', async () => {
+  await sessao(A, S1, () => q(`update public.cars set purchase_price = 1, custo_informado = false where id = $1`, [CARRO_COM_CUSTO]));
+  await sessao(A, S1, () => q(`update public.cars set purchase_price = 0 where id = $1`, [CARRO_COM_CUSTO]));
+  assert.equal(Number((await um(`select valor from public.carros_custo where car_id = $1`, [CARRO_COM_CUSTO])).valor), 48000);
+  assert.equal((await um(`select custo_informado c from public.cars where id = $1`, [CARRO_COM_CUSTO])).c, true);
+});
+
+await caso('views: trancada não mostra lucro; aberta mostra', async () => {
+  const ler = () => um(`select purchase_price, margem from public.carro_desempenho where car_id = $1`, [VENDIDO_COM_CUSTO]);
+  assert.deepEqual(await sessao(A, S1, ler), { purchase_price: null, margem: null });
+  await sessao(A, S1, () => q(`select public.financeiro_abrir('048213')`));
+  assert.equal(Number((await sessao(A, S1, ler)).margem), 12000); // vendido por 60000, custo 48000
+  await trancar();
+});
+
+await caso('trancada: nulo não muda; primeiro valor é guardado depois; o cliente não escreve custo_informado', async () => {
+  const c = await cadastrar(A, S1, { custo_informado: true });
+  assert.equal(c.custo_informado, false);
+  await editar(A, S1, c.id, 'purchase_price', 0);
+  assert.equal(await custoDe(c.id), undefined);
+  await editar(A, S1, c.id, 'purchase_price', 31000);
+  await editar(A, S1, c.id, 'purchase_price', null);
+  await editar(A, S1, c.id, 'custo_informado', false);
+  assert.equal((await custoDe(c.id)).valor, 31000);
+  assert.equal((await carro(c.id)).custo_informado, true);
+});
+
+await caso('aberta: troca e apaga', async () => {
+  await abrir();
+  const c = await cadastrar(A, S1, { purchase_price: 40000 });
+  await editar(A, S1, c.id, 'purchase_price', 50000);
+  assert.equal((await custoDe(c.id)).valor, 50000);
+  await editar(A, S1, c.id, 'purchase_price', null);
+  assert.equal((await custoDe(c.id)).valor, 50000, 'nulo não muda');
+  await editar(A, S1, c.id, 'purchase_price', 0);
+  assert.equal((await custoDe(c.id)).valor, null);
+  assert.equal((await carro(c.id)).custo_informado, false);
+  await trancar();
+});
+
+await caso('observação trancada acrescenta', async () => {
+  const c = await cadastrar(A, S1, { purchase_notes: '' });
+  assert.equal(await custoDe(c.id), undefined);
+  await editar(A, S1, c.id, 'purchase_notes', 'A');
+  await editar(A, S1, c.id, 'purchase_notes', null);
+  await editar(A, S1, c.id, 'purchase_notes', '');
+  await editar(A, S1, c.id, 'purchase_notes', 'B');
+  assert.equal((await custoDe(c.id)).observacoes, 'A\nB');
+  assert.equal((await carro(c.id)).purchase_notes, null);
+});
+
+await caso('observação aberta: troca e apaga', async () => {
+  await abrir();
+  const c = await cadastrar(A, S1, { purchase_price: 10000, purchase_notes: 'A' });
+  await editar(A, S1, c.id, 'purchase_notes', 'B');
+  assert.equal((await custoDe(c.id)).observacoes, 'B');
+  await editar(A, S1, c.id, 'purchase_notes', null);
+  assert.equal((await custoDe(c.id)).observacoes, 'B', 'nulo não muda');
+  await editar(A, S1, c.id, 'purchase_notes', '');
+  assert.deepEqual(await custoDe(c.id), { valor: 10000, observacoes: null });
+  await trancar();
+});
+
+await caso('loja sem senha: troca e apaga como hoje, e lê o custo', async () => {
+  const c = await cadastrar(B, SB, { purchase_price: 15000, purchase_notes: 'x' });
+  await editar(B, SB, c.id, 'purchase_price', 16000);
+  await editar(B, SB, c.id, 'purchase_notes', 'y');
+  await sessao(B, SB, async () => assert.deepEqual(
+    await q(`select car_id, valor::int valor, observacoes from public.carros_custo`),
+    [{ car_id: c.id, valor: 16000, observacoes: 'y' }]));
+  await editar(B, SB, c.id, 'purchase_price', 0);
+  await editar(B, SB, c.id, 'purchase_notes', '');
+  assert.deepEqual(await custoDe(c.id), { valor: null, observacoes: null });
+});
+
+await caso('outra loja não mexe no custo repetindo o id do carro', async () => {
+  // O gatilho de before insert roda mesmo quando o insert acaba em "do nothing".
+  for (const id of [CARRO_COM_CUSTO, CARRO_SEM_CUSTO])
+    await sessao(B, SB, () => q(
+      `insert into public.cars (id, user_id, brand, year, price, purchase_price, purchase_notes)
+       values ($1, $2, 'X', 2000, 1, 1, 'invasor') on conflict (id) do nothing`, [id, B]));
+  assert.deepEqual(await custoDe(CARRO_COM_CUSTO), { valor: 48000, observacoes: 'comprado do vizinho' });
+  assert.equal(await custoDe(CARRO_SEM_CUSTO), undefined);
+});
+
+await caso('venda pela equipe trancada lança no caixa uma vez', async () => {
+  const c = await cadastrar(A, S1);
+  const vender = () => sessao(A, S1, () => q(
+    `update public.cars set status = 'sold', sold_price = 65000, sold_at = '2026-05-10T23:30:00-03:00' where id = $1`, [c.id]));
+  await vender();
+  await editar(A, S1, c.id, 'status', 'available');
+  await vender();
+  assert.deepEqual(await lancamentos(`venda:${c.id}`), [{
+    user_id: A, car_id: c.id, tipo: 'receita', categoria: 'Venda de veículos', valor: 65000,
+    descricao: 'Fiat Argo', data: '2026-05-11', origem: 'automatico', ref: `venda:${c.id}`,
+  }]);
+});
+
+await caso('venda sem preço não lança', async () => {
+  const c = await cadastrar(A, S1);
+  await editar(A, S1, c.id, 'status', 'sold');
+  assert.equal((await lancamentos(`venda:${c.id}`)).length, 0);
+});
+
+await caso('falha no caixa não derruba a venda', async () => {
+  const c = await cadastrar(A, S1);
+  await db.exec(`alter table public.financial_entries add constraint quebra check (false) not valid`);
+  try {
+    await sessao(A, S1, () => q(`update public.cars set status = 'sold', sold_price = 10 where id = $1`, [c.id]));
+  } finally {
+    await db.exec(`alter table public.financial_entries drop constraint quebra`);
+  }
+  assert.equal((await carro(c.id)).status, 'sold');
+  assert.equal((await lancamentos(`venda:${c.id}`)).length, 0);
+});
+
+await caso('cadastro com custo lança a compra', async () => {
+  const c = await cadastrar(A, S1, { purchase_price: 33000 });
+  const [l, ...resto] = await lancamentos(`compra:${c.id}`);
+  assert.equal(resto.length, 0);
+  const { data, ...semData } = l;
+  assert.deepEqual(semData, {
+    user_id: A, car_id: c.id, tipo: 'despesa', categoria: 'Compra de veículos', valor: 33000,
+    descricao: 'Fiat Argo', origem: 'automatico', ref: `compra:${c.id}`,
+  });
+  // Informar o custo depois, por edição ou venda, não lança: a compra é antiga.
+  const d = await cadastrar(A, S1);
+  await editar(A, S1, d.id, 'purchase_price', 20000);
+  await sessao(A, S1, () => q(
+    `update public.cars set status = 'sold', sold_price = 30000, purchase_price = 20000 where id = $1`, [d.id]));
+  assert.equal((await lancamentos(`compra:${d.id}`)).length, 0);
+});
+
+await caso('troca pela equipe trancada', async () => {
+  const c = await cadastrar(A, S1);
+  await sessao(A, S1, () => q(
+    `update public.cars set status = 'sold', sold_price = 70000,
+            trade_in_plate = 'ABC1D23', trade_in_value = 18000 where id = $1`, [c.id]));
+  const t = await um(`select * from public.cars where origem_troca_de = $1`, [c.id]);
+  assert.equal(t.custo_informado, true);
+  assert.equal(t.purchase_price, null);
+  assert.equal((await custoDe(t.id)).valor, 18000);
+  assert.equal((await lancamentos(`compra:${t.id}`)).length, 0);
+});
+
+await caso('anuncio_desempenho', async () => {
+  const L = 'eeeeeeee-0000-4000-8000-000000000001';
+  await db.exec(`
+    insert into public.leads (id, user_id, status, sold_car_id) values ('${L}', '${A}', 'vendido', '${CARRO_COM_CUSTO}');
+    insert into public.ad_referrals (user_id, source_id, lead_id) values ('${A}', 'ad1', '${L}')`);
+  const ler = async () => {
+    const r = await um(`select vendas, faturamento, vendas_com_custo, lucro from public.anuncio_desempenho where source_id = 'ad1'`);
+    return Object.values(r).map(Number);
+  };
+  assert.deepEqual(await sessao(A, S1, ler), [1, 60000, 0, 0]);
+  await abrir();
+  assert.deepEqual(await sessao(A, S1, ler), [1, 60000, 1, 12000]);
+  await trancar();
+});
+
+await caso('vendas_prontas_para_nf diz que há custo sem mostrar o valor', async () => {
+  const ler = () => um(`select tem_preco_compra t from public.vendas_prontas_para_nf where car_id = $1`, [CARRO_COM_CUSTO]);
+  assert.equal((await sessao(A, S1, ler)).t, true);
+});
+
+await caso('views continuam com security_invoker', async () => {
+  const v = ['anuncio_desempenho', 'carro_desempenho', 'vendas_prontas_para_nf'];
+  for (const nome of v) {
+    const r = await um(`select reloptions::text o,
+        has_table_privilege('anon', oid, 'select') anon,
+        has_table_privilege('authenticated', oid, 'select') auth
+      from pg_class where oid = $1::regclass`, [`public.${nome}`]);
+    assert.match(r.o, /security_invoker/, nome);
+    assert.deepEqual([r.anon, r.auth], [false, true], nome);
+  }
+  await sessao(B, SB, async () => {
+    for (const nome of ['carro_desempenho', 'vendas_prontas_para_nf', 'anuncio_desempenho', 'carros_custo'])
+      assert.equal((await q(`select * from public.${nome} where user_id = $1`, [A])).length, 0, nome);
+  });
+});
+
+await caso('excluir o carro apaga o custo', async () => {
+  const c = await cadastrar(A, S1, { purchase_price: 9000 });
+  await sessao(A, S1, () => q(`delete from public.cars where id = $1`, [c.id]));
+  assert.equal(await custoDe(c.id), undefined);
+});
+
+await caso('authenticated não grava em carros_custo', async () => {
+  await abrir();
+  await sessao(A, S1, async () => {
+    for (const sql of [`insert into public.carros_custo (car_id, user_id) values ('${CARRO_SEM_CUSTO}', '${A}')`,
+                       'update public.carros_custo set valor = 1', 'delete from public.carros_custo'])
+      await assert.rejects(db.query(sql), /permission denied/, sql);
+    for (const f of ['cars_guarda_custo', 'cars_lanca_no_caixa'])
+      assert.equal((await um(`select has_function_privilege('public.${f}()', 'execute') p`)).p, false, f);
+  });
+  await como('anon', { role: 'anon' }, () =>
+    assert.rejects(db.query('select * from public.carros_custo'), /permission denied/));
+  await servidor(async () => assert.ok((await q('select * from public.carros_custo')).length > 0));
+  await trancar();
+});
+
+await caso('carros_custo tem RLS e as duas trancas', async () => {
+  assert.equal((await um(`select relrowsecurity r from pg_class where oid = 'public.carros_custo'::regclass`)).r, true);
+  const p = await q(`select policyname, permissive, cmd from pg_policies where tablename = 'carros_custo' order by 1`);
+  assert.deepEqual(p.map((x) => `${x.policyname} ${x.permissive} ${x.cmd}`),
+    ['carros_custo_da_loja PERMISSIVE SELECT', 'exige_2fa RESTRICTIVE ALL', 'exige_financeiro RESTRICTIVE ALL']);
+});
+
+await caso('a cópia para, sem mostrar valores, se o guardado não bate', async () => {
+  await db.exec(`alter table public.cars disable trigger trg_cars_guarda_custo`);
+  try {
+    await db.query(`update public.cars set purchase_price = 98765 where id = $1`, [CARRO_COM_CUSTO]);
+    await assert.rejects(db.exec(m141), (e) => {
+      assert.match(e.message, /1 carro/);
+      assert.ok(!/98765|48000/.test(`${e.message} ${e.detail ?? ''}`));
+      return true;
+    });
+    await db.exec('rollback');
+    assert.equal(Number((await carro(CARRO_COM_CUSTO)).purchase_price), 98765, 'o valor não pode sumir');
+    assert.equal((await custoDe(CARRO_COM_CUSTO)).valor, 48000);
+  } finally {
+    await db.query(`update public.cars set purchase_price = null where id = $1`, [CARRO_COM_CUSTO]);
+    await db.exec(`alter table public.cars enable trigger trg_cars_guarda_custo`);
+  }
 });
 
 console.log(`\n${ok} casos ok${process.exitCode ? ' — COM FALHAS' : ''}`);
