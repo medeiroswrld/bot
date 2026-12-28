@@ -79,6 +79,15 @@ Deno.serve(async (req) => {
     if (!carro)             return json({ error: 'Veículo não encontrado nesta conta.' }, 404);
     if (!carro.sold_at)     return json({ error: 'Este veículo ainda não está marcado como vendido.' }, 400);
 
+    // O custo mora em `carros_custo` (migração 141), que deixa
+    // `cars.purchase_price` sempre nulo. Antes dela a tabela não existe e vale a
+    // coluna. Se a busca falhar depois dela, o preço fica vazio e a conferência
+    // abaixo recusa a emissão.
+    const { data: custo } = await admin
+      .from('carros_custo').select('valor')
+      .eq('car_id', carId).eq('user_id', user.id).maybeSingle();
+    const precoCompra = custo?.valor ?? carro.purchase_price;
+
     const { data: loja } = await admin
       .from('company_settings')
       .select('company_name, cnpj, address, phone_number, inscricao_estadual, '
@@ -139,7 +148,7 @@ Deno.serve(async (req) => {
 
     // O preço de compra define a MARGEM, que é sobre o que o imposto de usado
     // incide. Emitir sem ele é emitir com base de cálculo errada.
-    if (carro.purchase_price == null || Number(carro.purchase_price) <= 0) {
+    if (precoCompra == null || Number(precoCompra) <= 0) {
       falta.push('Preço de compra do veículo (a margem é a base do imposto)');
     }
 
@@ -183,7 +192,7 @@ Deno.serve(async (req) => {
     // O sistema NÃO escolhe. Ele calcula o que o contador da loja definiu em
     // `nf_base_modo` — e recusa emitir se não estiver definido, o que a lista
     // de pendências acima já garante.
-    const compra = Number(carro.purchase_price ?? 0);
+    const compra = Number(precoCompra ?? 0);
     const modo   = String(loja.nf_base_modo ?? '');
     const reducao = Number(loja.nf_icms_reducao_base ?? 0);
 
@@ -281,7 +290,8 @@ Deno.serve(async (req) => {
 
     console.log('[emitir-nf] base apurada', {
       user: user.id, car: carro.id, modo,
-      venda: valor, compra, base: baseCalculo, aliquota, icms: valorIcms,
+      // Sem compra, base e ICMS: valor de custo não vai para log.
+      venda: valor, aliquota,
       cfop: cfopDaNota, entradaComIcms: carro.entrada_com_icms === true,
     });
 

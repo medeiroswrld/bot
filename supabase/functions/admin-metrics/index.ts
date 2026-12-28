@@ -8,6 +8,7 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { exigeMfa } from '../_shared/exigeMfa.ts';
 import { ligarConversoes } from '../_shared/capi.ts';
+import { gerarSenha } from '../_shared/senhaFinanceiro.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -167,6 +168,28 @@ Deno.serve(async (req) => {
     // precisa deixar rastro.
     console.warn(`[admin-metrics] REMOVEU 2FA de ${user_id} (${fatores.length} fator(es), por ${email})`);
     return json({ ok: true, removidos: fatores.length });
+  }
+
+  // ── Criar ou trocar a senha do Financeiro de uma loja ─────────────────────
+  //
+  // A primeira senha e a esquecida saem daqui: o login da loja é dividido com a
+  // equipe, então quem confere que fala com o dono é o administrador. A senha
+  // volta uma única vez nesta resposta e nunca vai para o log.
+  if (acao === 'financeiro_definir_senha') {
+    const { user_id } = body as { user_id?: string };
+    if (!user_id) return json({ error: 'user_id obrigatório' }, 400);
+
+    const senha = gerarSenha();
+    const { error } = await admin.rpc('admin_financeiro_definir_senha', { p_user_id: user_id, p_senha: senha });
+    if (error) {
+      // Só o código: a mensagem do banco não é repassada, para a senha não ter
+      // como aparecer no erro.
+      console.error(`[admin-metrics] falha ao definir senha do financeiro de ${user_id}: ${error.code} (por ${email})`);
+      return json({ error: `Falha ao criar a senha do Financeiro (${error.code}).` }, 500);
+    }
+
+    console.warn(`[admin-metrics] NOVA senha do financeiro de ${user_id} (por ${email})`);
+    return json({ ok: true, senha });
   }
 
   // ── Definir o plano contratado ─────────────────────────────────────────────

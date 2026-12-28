@@ -689,6 +689,18 @@ const Painel = ({ onSair }) => {
     finally { setSalvandoId(null); }
   };
 
+  const criarSenhaFinanceiro = async (loja) => {
+    if (!window.confirm(
+      `Criar uma senha nova do Financeiro para ${loja.empresa || loja.email}? A senha atual deixa de funcionar. Confirme antes que está falando com o dono.`
+    )) return;
+    setSalvandoId(loja.user_id);
+    try {
+      const r = await chamar({ acao: 'financeiro_definir_senha', user_id: loja.user_id });
+      window.alert(`Senha do Financeiro: ${r.senha}. Passe só para o dono. Ela não aparece de novo.`);
+    } catch (e) { setErro(e.message); }
+    finally { setSalvandoId(null); }
+  };
+
   const card = { background: '#15151c', border: '1px solid #26262f', borderRadius: 12, padding: '13px 16px', flex: '1 1 160px' };
   const th   = { padding: '9px 10px', textAlign: 'left', fontSize: '0.7rem', color: '#8b8b96', fontWeight: 600, whiteSpace: 'nowrap' };
   const td   = { padding: '11px 10px', fontSize: '0.83rem', color: '#e4e4e7', whiteSpace: 'nowrap' };
@@ -1063,6 +1075,17 @@ const Painel = ({ onSair }) => {
                               border: '1px solid #3f3f46', background: '#18181b', color: '#a1a1aa',
                             }}>
                             2FA
+                          </button>
+
+                          <button type="button" onClick={() => criarSenhaFinanceiro(l)}
+                            disabled={salvandoId === l.user_id}
+                            title="Cria uma senha nova do Financeiro desta loja."
+                            style={{
+                              padding: '2px 8px', borderRadius: 999, cursor: 'pointer',
+                              fontSize: '0.68rem', fontWeight: 600,
+                              border: '1px solid #3f3f46', background: '#18181b', color: '#a1a1aa',
+                            }}>
+                            Senha financeiro
                           </button>
                         </div>
                         {!l.bot_enabled && !l.suspenso && l.bot_contratado && (
