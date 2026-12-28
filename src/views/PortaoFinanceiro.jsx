@@ -7,10 +7,15 @@ import { limparSenha, mantemSenha, conferirSenhasNovas, telaDoPortao, SEM_CONEXA
 
 const girando = { animation: 'spin 1s linear infinite' };
 const botaoCheio = { width: '100%', marginTop: '1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8 };
+// `type="password"` faria o navegador oferecer para salvar a senha (ele ignora o
+// autoComplete), e aí ela viria preenchida para qualquer um no computador da loja.
+const campoSecreto = { type: 'text', inputMode: 'numeric', autoComplete: 'off' };
+const escondido = { WebkitTextSecurity: 'disc' };
 const campoSenha = {
+  ...escondido,
   width: '100%', textAlign: 'center', fontSize: '1.6rem', letterSpacing: '0.4rem', padding: '0.6rem',
-  fontFamily: 'monospace', background: 'var(--card-bg)', color: 'var(--color-text)',
-  caretColor: 'var(--accent)', border: '1px solid var(--border-color)', borderRadius: 10,
+  fontFamily: 'monospace', background: 'var(--card-bg)', color: 'var(--color-text-main)',
+  caretColor: 'var(--accent)', border: '1px solid var(--border)', borderRadius: 10,
 };
 
 const Erro = ({ texto }) => (
@@ -59,8 +64,8 @@ const PedirSenha = () => {
       <form onSubmit={enviar}>
         {/* readOnly, e não disabled, para o foco continuar no campo. */}
         <input
-          ref={campo} type="password" inputMode="numeric" autoComplete="off" autoFocus
-          aria-label="Senha de 6 números" placeholder="••••••"
+          ref={campo} {...campoSecreto} autoFocus
+          aria-label="Senha de 6 números"
           value={senha} readOnly={enviando}
           onChange={(e) => setSenha(limparSenha(e.target.value))}
           style={campoSenha}
@@ -131,9 +136,10 @@ const TrocarSenha = ({ onFechar }) => {
         <form onSubmit={salvar}>
           {CAMPOS_DA_TROCA.map(([campo, rotulo], i) => (
             <div className="form-group" key={campo}>
-              <label htmlFor={`senha-${campo}`}>{rotulo}</label>
+              <label htmlFor={`financeiro-${campo}`}>{rotulo}</label>
               <input
-                id={`senha-${campo}`} type="password" inputMode="numeric" autoComplete="off" autoFocus={i === 0}
+                id={`financeiro-${campo}`} {...campoSecreto} autoFocus={i === 0}
+                style={escondido}
                 value={senhas[campo]}
                 onChange={(e) => setSenhas((s) => ({ ...s, [campo]: limparSenha(e.target.value) }))}
               />

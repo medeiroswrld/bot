@@ -16,7 +16,7 @@ registerHooks({
 });
 
 // O mínimo de navegador para o React montar um componente que não desenha nada.
-const documento = Object.assign(new EventTarget(), { nodeType: 9, activeElement: null });
+const documento = Object.assign(new EventTarget(), { nodeType: 9, activeElement: null, visibilityState: 'visible' });
 globalThis.document = documento;
 globalThis.window = Object.assign(new EventTarget(), { document: documento, HTMLIFrameElement: class {} });
 const sessao = new Map();
@@ -36,8 +36,10 @@ const LINHAS = {
 
 let banco;
 const novoBanco = (opcoes) => ({
-  temSenha: true, aberto: false, estadoFalha: 0, trancarFalha: false, buscas: 0, leituras: 0, custoErro: null, ...opcoes,
+  temSenha: true, aberto: false, estadoFalha: 0, trancarFalha: false, buscas: 0, leituras: 0, custoErro: null,
+  chamadas: [], demoras: {}, ...opcoes,
 });
+const quantas = (funcao) => banco.chamadas.filter((c) => c === funcao).length;
 const falhaDeRede = { data: null, error: { code: '', message: 'Failed to fetch' } };
 
 const RPC = {
@@ -80,7 +82,18 @@ const consulta = (tabela) => {
 };
 
 globalThis.__supabase = {
-  rpc: async (funcao) => { await esperar(10); return RPC[funcao](); },
+  // `demoras`: por função, quanto a resposta de cada chamada ainda demora depois
+  // de o banco ter feito o trabalho. 'nunca' é o pedido que se perdeu no caminho.
+  rpc: async (funcao) => {
+    const meu = banco;
+    meu.chamadas.push(funcao);
+    const demora = meu.demoras[funcao]?.shift();
+    if (demora === 'nunca') return new Promise(() => {});
+    await esperar(10);
+    const resposta = RPC[funcao]();
+    if (demora) await esperar(demora);
+    return resposta;
+  },
   from: consulta,
 };
 
@@ -275,6 +288,174 @@ await caso('lançar as fixas e salvar despesa depois de trancar não repõe nada
   await tela.atual.saveRecurringExpense({ categoria: 'Água', valor: 80 });
   await esperar();
   trancadoESemValores(tela);
+});
+
+// ── Senha criada com a aba já aberta ────────────────────────────────────────
+const lojaSemSenhaAberta = async (abrirTela) => {
+  banco = novoBanco({ temSenha: false });
+  const tela = await abrirTela();
+  await cargaDoLogin(tela);
+  await esperar();
+  abertoComValores(tela);
+  return tela;
+};
+const voltarParaAba = () => {
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('focus'));
+};
+// Adianta só o relógio que conta o minuto entre uma conferência e outra.
+const minutosDepois = async (minutos, fn) => {
+  const agora = Date.now;
+  Date.now = () => agora() + minutos * 60_000;
+  try { await fn(); } finally { Date.now = agora; }
+};
+
+await caso('criaram a senha com a aba aberta: o foco volta e ela tranca sem valores', async (abrirTela) => {
+  const tela = await lojaSemSenhaAberta(abrirTela);
+  banco.temSenha = true;
+  window.dispatchEvent(new Event('focus'));
+  await esperar();
+  trancadoESemValores(tela);
+  assert.equal(tela.atual.tranca.temSenha, true);
+  assert.equal(tela.atual.tranca.semConexao, false);
+  // E a senha abre, como em qualquer loja trancada.
+  assert.equal((await tela.atual.abrir('012345')).ok, true);
+  await esperar();
+  abertoComValores(tela);
+});
+
+await caso('a tela voltou a aparecer (sem evento de foco): também tranca', async (abrirTela) => {
+  const tela = await lojaSemSenhaAberta(abrirTela);
+  banco.temSenha = true;
+  documento.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await esperar(50);
+  assert.equal(quantas('financeiro_estado'), 1, 'escondida, a aba não confere');
+  documento.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await esperar();
+  trancadoESemValores(tela);
+});
+
+await caso('usar o Financeiro também percebe a senha nova', async (abrirTela) => {
+  const tela = await lojaSemSenhaAberta(abrirTela);
+  banco.temSenha = true;
+  await tela.atual.usou();
+  await esperar(20);
+  trancadoESemValores(tela);
+});
+
+await caso('a conferência falhou: a loja sem senha segue aberta, com os valores', async (abrirTela) => {
+  const tela = await lojaSemSenhaAberta(abrirTela);
+  const { tranca } = tela.atual;
+  banco.temSenha = true;
+  banco.estadoFalha = 1;
+  window.dispatchEvent(new Event('focus'));
+  await esperar();
+  assert.equal(quantas('financeiro_estado'), 2);
+  abertoComValores(tela);
+  assert.equal(tela.atual.tranca, tranca);
+  // Passado o minuto, confere de novo e aí tranca.
+  await minutosDepois(2, async () => {
+    window.dispatchEvent(new Event('focus'));
+    await esperar();
+  });
+  trancadoESemValores(tela);
+});
+
+await caso('loja sem senha, muitos focos no mesmo minuto: uma leitura, nada buscado, nada pisca', async (abrirTela) => {
+  const tela = await lojaSemSenhaAberta(abrirTela);
+  const { buscas } = banco;
+  const antes = tela.atual;
+  for (let i = 0; i < 20; i += 1) {
+    voltarParaAba();
+    tela.atual.usou();
+    await esperar(5);
+  }
+  await esperar();
+  assert.equal(quantas('financeiro_estado'), 2, 'a do login e mais uma');
+  assert.equal(banco.buscas, buscas);
+  assert.equal(tela.atual, antes, 'renderizou de novo sem nada ter mudado');
+  await minutosDepois(2, async () => {
+    voltarParaAba();
+    await esperar();
+  });
+  assert.equal(quantas('financeiro_estado'), 3);
+  assert.equal(tela.atual, antes);
+});
+
+await caso('criaram a senha e esta sessão já está liberada: fica aberta e não busca de novo', async (abrirTela) => {
+  const tela = await lojaSemSenhaAberta(abrirTela);
+  const { buscas } = banco;
+  banco.temSenha = true;
+  banco.aberto = true;
+  window.dispatchEvent(new Event('focus'));
+  await esperar();
+  abertoComValores(tela);
+  assert.equal(tela.atual.tranca.temSenha, true);
+  assert.equal(banco.buscas, buscas);
+});
+
+// ── Pedidos que se cruzam ───────────────────────────────────────────────────
+
+await caso('a resposta atrasada do primeiro trancar não esvazia a área que a pessoa abriu', async (abrirTela) => {
+  sessao.set('amply-trancar-pendente', 'loja-a');
+  banco = novoBanco({ aberto: true, demoras: { financeiro_trancar: [400] } });
+  const tela = await abrirTela();
+  await esperar(60);
+  trancadoESemValores(tela);
+  window.dispatchEvent(new Event('focus')); // o segundo trancar, que responde logo
+  await esperar(50);
+  assert.equal(quantas('financeiro_trancar'), 2);
+  assert.equal((await tela.atual.abrir('012345')).ok, true);
+  await esperar();
+  abertoComValores(tela);
+  await esperar(400); // agora chega a do primeiro
+  abertoComValores(tela);
+});
+
+await caso('o estado que chega durante a conferência da senha não tranca o que ela abriu', async (abrirTela) => {
+  banco = novoBanco({ aberto: true, trancarFalha: true });
+  const tela = await abrirTela();
+  await esperar();
+  await tela.atual.trancar(); // não chegou ao banco: fica pendente
+  banco.trancarFalha = false;
+  banco.demoras = { financeiro_estado: [40], financeiro_abrir: [120] };
+  const trancares = quantas('financeiro_trancar');
+  tela.atual.lerEstado();
+  const { ok: abriu } = await tela.atual.abrir('012345');
+  await esperar();
+  assert.equal(abriu, true);
+  assert.equal(quantas('financeiro_trancar'), trancares, 'mandou trancar no meio da conferência');
+  assert.equal(banco.aberto, true);
+  abertoComValores(tela);
+});
+
+await caso('o trancar que nunca responde: "Sem conexão" depois do limite, e a próxima tentativa abre', async (abrirTela) => {
+  banco = novoBanco({ aberto: true, demoras: { financeiro_trancar: ['nunca'] } });
+  const tela = await abrirTela();
+  await esperar();
+  abertoComValores(tela);
+  tela.atual.trancar();
+  await esperar(20);
+  // Os 5 segundos do limite passam em 80 ms.
+  const relogio = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...resto) => relogio(fn, ms === 5000 ? 80 : ms, ...resto);
+  try {
+    const travou = esperar(1000).then(() => 'travou');
+    const tentativa = tela.atual.abrir('012345');
+    assert.equal(await Promise.race([tentativa, esperar(40).then(() => 'esperando')]), 'esperando');
+    assert.deepEqual(await Promise.race([tentativa, travou]), { ok: false, mensagem: 'Sem conexão. Tente de novo.' });
+    assert.equal(quantas('financeiro_abrir'), 0, 'não pode abrir com um trancar no ar');
+    assert.equal(quantas('financeiro_trancar'), 2, 'o trancar vai de novo');
+    trancadoESemValores(tela);
+    assert.equal((await tela.atual.abrir('012345')).ok, true);
+    await esperar();
+    abertoComValores(tela);
+    assert.equal(banco.aberto, true);
+  } finally {
+    globalThis.setTimeout = relogio;
+  }
 });
 
 // ── A ficha do carro na hora de salvar ──────────────────────────────────────

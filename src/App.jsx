@@ -3,7 +3,7 @@ import { Routes, Route, Link, Navigate, useLocation, useNavigate } from 'react-r
 import {
   LayoutDashboard, CarFront, Users, Calendar, Settings,
   Bell, LogOut, Loader2, MessageCircle, Bot,
-  Sun, Moon, Megaphone, Menu, LifeBuoy, Wallet, CreditCard, AlertCircle,
+  Sun, Moon, Megaphone, Menu, LifeBuoy, Lock, Wallet, CreditCard, AlertCircle,
   ChevronDown, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import './App.css';
@@ -145,7 +145,7 @@ const subitemAtivo = (item, pathname) =>
 
 const Sidebar = ({ aberta = false, onFechar = () => {}, recolhida = false, onAlternar = () => {} }) => {
   const location = useLocation();
-  const { logout, matchedCount, company, profile } = useAppContext();
+  const { logout, matchedCount, company, profile, tranca } = useAppContext();
 
   const [isDark, setIsDark] = useState(
     () => document.documentElement.classList.contains('dark'),
@@ -192,6 +192,7 @@ const Sidebar = ({ aberta = false, onFechar = () => {}, recolhida = false, onAlt
             // primeira tela dele, então não existe clique que só abre a lista.
             const aberto = Boolean(item.tabs) && isActive(item);
             const sub = aberto ? subitemAtivo(item, location.pathname) : null;
+            const comCadeado = item.path === '/financeiro' && tranca.temSenha && tranca.trancado;
             return (
               <li key={item.name}>
                 <Link
@@ -202,7 +203,7 @@ const Sidebar = ({ aberta = false, onFechar = () => {}, recolhida = false, onAlt
                   data-tour={item.path}
                 >
                   <span className="sidebar-nav-icon" style={{ position: 'relative' }}>
-                    {item.icon}
+                    {comCadeado ? <Lock size={18} /> : item.icon}
                     {showBadge && (
                       <span style={{
                         position: 'absolute', top: -6, right: -8,

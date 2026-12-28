@@ -926,17 +926,18 @@ export const AppProvider = ({ children }) => {
 
       console.log('[INVENTORY] Veículo criado:', newCar.id);
 
-      // A despesa da compra é lançada pelo banco (141); aqui só se busca.
-      if (!estaTrancado()) {
-        await fetchFinancialEntries(user.id);
-        await atualizarCusto(newCar.id);
-      }
-
       // Chama a sincronização das imagens
       const finalImageUrls = await syncCarImages(newCar.id, car.images || []);
 
       const savedCar = { ...newCar, images: finalImageUrls, km: newCar.mileage, status: 'disponivel' };
       setInventory(prev => [savedCar, ...prev]);
+
+      // A despesa da compra é lançada pelo banco (141); aqui só se busca. Depois
+      // das fotos: uma busca travada não pode segurar o envio delas.
+      if (!estaTrancado()) {
+        await fetchFinancialEntries(user.id);
+        await atualizarCusto(newCar.id);
+      }
       addToast('Veículo adicionado ao estoque com sucesso.', 'success');
       return savedCar;
     } catch (error) {
@@ -1041,11 +1042,14 @@ export const AppProvider = ({ children }) => {
 
       if (error) throw error;
 
-      await atualizarCusto(id);
+      // O custo antigo sai já, e o novo só é buscado depois das fotos: uma ficha
+      // aberta durante o envio delas regravaria o antigo por cima do novo.
+      if (!estaTrancado()) esquecerCusto(id);
       const finalImageUrls = await syncCarImages(id, updates.images || []);
 
       const savedCar = { ...updatedCar, images: finalImageUrls, km: updatedCar.mileage };
       setInventory(prev => prev.map(c => c.id === id ? savedCar : c));
+      await atualizarCusto(id);
       addToast('Informações do veículo atualizadas.', 'success');
       return savedCar;
     } catch (error) {

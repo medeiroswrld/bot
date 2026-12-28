@@ -29,6 +29,16 @@ const chamar = async (funcao, args) => {
 
 const VAZIO = { userId: null, estado: ESTADO_INICIAL };
 
+const CONFERIR_A_CADA_MS = 60_000;
+const ESPERA_DO_TRANCAR_MS = 5000;
+
+// Se o pedido respondeu a tempo. Depois de o computador dormir, ele pode nunca
+// responder.
+const respondeu = (pedido) => new Promise((resolve) => {
+  const limite = setTimeout(() => resolve(false), ESPERA_DO_TRANCAR_MS);
+  Promise.resolve(pedido).then(() => { clearTimeout(limite); resolve(true); });
+});
+
 export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
   const [guardado, setGuardado] = useState(VAZIO);
   // Ajuste durante o render: o estado de uma loja não sobrevive à saída dela.
@@ -41,6 +51,7 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
   // descartada.
   const vezRef = useRef(0);
   const ultimaRef = useRef(0);
+  const conferiuRef = useRef(0);
   // Nasce verdadeiro: o que a carga do login trouxer antes de o banco responder é
   // descartado, então a primeira resposta aberta busca os valores.
   const limpouRef = useRef(true);
@@ -90,21 +101,24 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
     await trancarNoBanco();
   }, [estadoDe, limpar, gravar, marcarPendente, trancarNoBanco]);
 
-  const lerEstado = useCallback(async () => {
+  // `soSenhaNova` é a conferência da loja sem senha: se falhou ou ela continua
+  // sem, nada muda.
+  const ler = useCallback(async (soSenhaNova) => {
     const uid = userIdRef.current;
     if (!uid) return;
     const vez = vezRef.current;
     const { data, error } = await chamar('financeiro_estado');
     if (uid !== userIdRef.current || vez !== vezRef.current) return;
+    // Com a senha sendo conferida, quem diz o estado é a resposta dela.
+    if (abrindoRef.current) return;
 
     let novo = error ? estadoDoErro(error) : estadoDaResposta(data, new Date());
+    if (soSenhaNova && (error || !novo.temSenha)) return;
     if (!error && pendenteRef.current === uid) {
       // O trancar não chegou ao banco: não reabre sozinho.
       if (novo.temSenha && novo.aberto) {
         novo = fechar(novo, false);
-        // Limpa de novo depois: com o banco ainda aberto, uma carga pode ter
-        // trazido valores nesse meio tempo.
-        trancarNoBanco().then(limpar);
+        trancarNoBanco();
       } else {
         marcarPendente(null);
       }
@@ -124,12 +138,28 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
     }
   }, [gravar, limpar, marcarPendente, trancarNoBanco]);
 
+  const lerEstado = useCallback(() => ler(false), [ler]);
+
+  // A loja sem senha pode ganhar uma com esta aba aberta, e ninguém avisa a aba.
+  const conferirSenhaNova = useCallback(async () => {
+    const { carregando, erro, temSenha } = estadoDe(userIdRef.current);
+    if (carregando || erro || temSenha) return;
+    const agoraMs = Date.now();
+    if (agoraMs - conferiuRef.current < CONFERIR_A_CADA_MS) return;
+    conferiuRef.current = agoraMs;
+    await ler(true);
+  }, [estadoDe, ler]);
+
   // Entrar, sair ou trocar de loja.
   useEffect(() => {
     const anterior = userIdRef.current;
     userIdRef.current = userId;
     vezRef.current += 1;
-    if (anterior !== userId) estadoRef.current = VAZIO;
+    if (anterior !== userId) {
+      estadoRef.current = VAZIO;
+      // Uma senha ainda em conferência era da outra conta.
+      abrindoRef.current = false;
+    }
     if (anterior && anterior !== userId) limpar();
     if (userId) lerEstado();
   }, [userId, limpar, lerEstado]);
@@ -170,14 +200,28 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
     };
   }, [estadoDe, lerEstado, trancarNoBanco]);
 
+  useEffect(() => {
+    const aoVoltar = () => { if (document.visibilityState === 'visible') conferirSenhaNova(); };
+    window.addEventListener('focus', conferirSenhaNova);
+    document.addEventListener('visibilitychange', aoVoltar);
+    return () => {
+      window.removeEventListener('focus', conferirSenhaNova);
+      document.removeEventListener('visibilitychange', aoVoltar);
+    };
+  }, [conferirSenhaNova]);
+
   const abrir = useCallback(async (senha) => {
     const semConexao = () => ({ ok: false, mensagem: mensagemDaTentativa(null, new Date()) });
     const uid = userIdRef.current;
     if (!uid) return semConexao();
     abrindoRef.current = true;
     try {
-      // Um trancar atrasado apagaria a liberação que vai nascer agora.
-      await trancandoRef.current;
+      // Um trancar atrasado apagaria a liberação que vai nascer agora. Sem
+      // resposta dele não se abre: vai outro, e a próxima tentativa espera esse.
+      if (!await respondeu(trancandoRef.current)) {
+        if (uid === userIdRef.current) trancarNoBanco();
+        return semConexao();
+      }
       const vez = vezRef.current;
       const { data, error } = await chamar('financeiro_abrir', { p_senha: String(senha) });
       if (error || !data) return semConexao();
@@ -209,7 +253,11 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
   const usou = useCallback(async () => {
     const uid = userIdRef.current;
     const atual = estadoDe(uid);
-    if (!uid || !relogioValendo(atual)) return;
+    if (!uid) return;
+    if (!relogioValendo(atual)) {
+      await conferirSenhaNova();
+      return;
+    }
     if (expirou(atual.expiraEm, new Date())) {
       trancar(true);
       return;
@@ -233,7 +281,7 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
       return;
     }
     gravar(uid, { ...estadoDe(uid), expiraEm: limiteLocal(null, new Date()) });
-  }, [estadoDe, trancar, limpar, gravar]);
+  }, [estadoDe, trancar, limpar, gravar, conferirSenhaNova]);
 
   const trocar = useCallback(async (atual, nova) => {
     const { data, error } = await chamar('financeiro_trocar_senha', {
