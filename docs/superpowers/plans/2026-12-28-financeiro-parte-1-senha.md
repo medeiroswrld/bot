@@ -399,23 +399,41 @@ Deno.test('gera 6 números, com zero à esquerda, e pula senha fraca', () => {
 
 ### Task 6: Publicar e conferir
 
-Cada passo em produção precisa do ok do João na hora.
+Cada passo em produção precisa do ok do João na hora. Ordem ajustada pela revisão final: as funções vão antes do banco, porque a `emitir-nf` nova ainda sabe ler `cars.purchase_price`. O site é sempre o último.
 
-- [ ] **Step 1: Tudo verde.** `node supabase/tests/financeiro.sql.test.mjs`, `node supabase/tests/exige2fa.sql.test.mjs`, `node src/lib/trancaFinanceiro.test.mjs`, `deno test supabase/functions/_shared/`, `npm run build` e `npm run typecheck`.
+- [ ] **Step 1: Tudo verde.** `node supabase/tests/financeiro.sql.test.mjs`, `node supabase/tests/exige2fa.sql.test.mjs`, `node` em `src/lib/*.test.mjs` e `src/context/*.test.mjs`, `node --experimental-strip-types` em `supabase/functions/_shared/*.test.ts`, `npm run build` e `npm run typecheck`.
 
-- [ ] **Step 2: Conferir produção, só leitura.** Confirmar que a 139 é a última migração aplicada, que `pgcrypto` está no schema `extensions` e que as definições atuais das três views são as da 139 e da 112. Anotar quantidade e soma de `purchase_price > 0` por loja.
+- [ ] **Step 2: Conferir produção, só leitura.**
+  - A 139 é a última migração aplicada, e `pgcrypto` está no schema `extensions`.
+  - As três views estão como na 139 e na 112. Nenhuma outra view ou função criada à mão cita `purchase_price`, `purchase_notes`, `financial_entries` ou `recurring_expenses`.
+  - Gatilhos de `cars` (no repositório só existe `trg_veiculo_da_troca`) e tabelas em `pg_publication_tables`.
+  - Carros com custo ou observação e `user_id` nulo: precisa ser zero, senão a 141 para.
+  - Quantidade e soma de `purchase_price > 0` por loja.
+  - Quantas lojas têm `nf_ativo`, e o `verify_jwt` atual das duas funções, para manter igual.
+  - Se o Postgres registra em log o texto dos comandos que falham.
+  - Se o push na `main` publica o site sozinho. Se publicar, não juntar antes do Step 6.
 
-- [ ] **Step 3: Aplicar 140 e 141.** Sem senha definida, nada tranca. Comparar quantidade e soma com `carros_custo`. Entre este passo e o Step 6, o CRM antigo mostra o valor de compra vazio; fazer os passos em seguida, fora do horário de movimento.
+- [ ] **Step 3: Publicar `emitir-nf` e `admin-metrics`.** Tudo continua como hoje.
 
-- [ ] **Step 4: Publicar `emitir-nf` e `admin-metrics`.**
+- [ ] **Step 4: Aplicar 140 e 141,** com `set lock_timeout = '5s'`. Sem senha definida, nada tranca. Conferir: mesma quantidade e soma em `carros_custo`; nenhum `purchase_price` ou `purchase_notes` preenchido em `cars`; `custo_informado` igual à contagem de `valor > 0`. Daqui até o Step 6 o CRM antigo mostra o valor de compra vazio, e uma observação digitada nele substitui a guardada: fazer em seguida, fora do horário de movimento.
 
 - [ ] **Step 5: Conferir no navegador, local,** com uma conta de teste indicada pelo João e uma senha criada no `/admin`, em tela de computador e de celular:
+  - loja sem senha, e loja com verificação em duas etapas: os custos aparecem depois do login;
   - sem a senha: estoque, ficha, venda e Anúncios não mostram compra, gastos, lucro nem margem;
   - no console, com o login da loja, `carros_custo`, `financial_entries` e `carro_desempenho` não devolvem valores;
   - cadastrar, editar, vender e receber troca funcionam trancado;
   - com a senha: os valores voltam. "Trancar" some com eles na hora;
+  - o navegador não oferece salvar a senha do Financeiro;
   - uma segunda janela anônima continua trancada.
 
-- [ ] **Step 6: Publicar o site** e repetir a primeira e a última conferência no endereço real.
+- [ ] **Step 6: Publicar o site** e repetir no endereço real: sem a senha nada aparece, e uma segunda janela continua trancada.
 
-- [ ] **Step 7: Criar a senha de cada loja** pelo `/admin`, quando o João combinar com o dono. Para tirar a tranca de uma loja: `delete from public.financeiro_acesso where user_id = '<loja>'`.
+- [ ] **Step 7: Criar a senha de cada loja** pelo `/admin`, só com o site novo no ar e quando o João combinar com o dono. **Na mesma hora, recarregar o CRM em todos os aparelhos da loja:** uma aba com o site antigo continua mostrando os custos.
+
+**Para voltar atrás, nesta ordem:**
+1. `delete from public.financeiro_acesso` abre todas as lojas (com `where user_id = '<loja>'`, só uma). A equipe volta a ver os custos: avisar os donos.
+2. Voltar o site antigo.
+3. Rodar o SQL do fim da 141, com os blocos da 139, da 112 e da 131.
+4. Pedir às lojas que recarreguem o CRM.
+
+Nunca voltar o banco com o site novo no ar: as vendas deixariam de entrar no caixa.
