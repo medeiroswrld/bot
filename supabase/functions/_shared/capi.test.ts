@@ -1,6 +1,6 @@
 // node --experimental-strip-types supabase/functions/_shared/capi.test.ts
 import assert from 'node:assert/strict';
-import { classificarErro, ESPERA_BARRADA_MS, ligarConversoes, montarEvento, pedirDataset, podeTentar } from './capi.ts';
+import { classificarErro, ESPERA_BARRADA_MS, ESPERA_SEM_ACESSO_MS, ligarConversoes, montarEvento, pedirDataset, podeTentar } from './capi.ts';
 
 let casos = 0;
 async function caso(nome: string, fn: () => void | Promise<void>) { await fn(); casos++; console.log(`ok - ${nome}`); }
@@ -26,11 +26,13 @@ await caso('evento ruim é definitivo; instabilidade tenta de novo', () => {
   assert.equal(classificarErro(400, erro({ code: 100, is_transient: true })).tipo, 'temporario');
   assert.equal(classificarErro(429, erro({ code: 80004 })).tipo, 'temporario');
 });
-await caso('conta barrada espera seis horas', () => {
+await caso('conta barrada espera seis horas; aplicativo sem acesso, um dia', () => {
   const agora = Date.parse('2026-12-27T12:00:00Z');
   const ha = (ms: number) => new Date(agora - ms).toISOString();
   assert.equal(podeTentar({ situacao: 'app_sem_acesso', verificado_em: ha(60_000) }, agora), false);
-  assert.equal(podeTentar({ situacao: 'app_sem_acesso', verificado_em: ha(ESPERA_BARRADA_MS) }, agora), true);
+  assert.equal(podeTentar({ situacao: 'app_sem_acesso', verificado_em: ha(ESPERA_BARRADA_MS) }, agora), false);
+  assert.equal(podeTentar({ situacao: 'app_sem_acesso', verificado_em: ha(ESPERA_SEM_ACESSO_MS) }, agora), true);
+  assert.equal(podeTentar({ situacao: 'sem_permissao', verificado_em: ha(ESPERA_BARRADA_MS) }, agora), true);
   assert.equal(podeTentar({ situacao: 'temporario', verificado_em: ha(1) }, agora), true);
   assert.equal(podeTentar({ situacao: 'sem_permissao', verificado_em: null }, agora), true);
   assert.equal(podeTentar(null, agora), true);

@@ -14,9 +14,13 @@ export const GRAPH_CAPI = 'https://graph.facebook.com/v27.0';
 export type Situacao = 'novo' | 'ok' | 'app_sem_acesso' | 'sem_permissao' | 'token_invalido' | 'temporario';
 export type TipoDeErro = Exclude<Situacao, 'novo' | 'ok'> | 'evento';
 
-/** Barrada, a conta só tenta de novo depois disto. O índice de erro do
- *  aplicativo conta para a Meta liberar o acesso, então insistir atrapalha. */
+/** Barrada, a conta só tenta de novo depois disto. */
 export const ESPERA_BARRADA_MS = 6 * 60 * 60 * 1000;
+
+/** Aplicativo ainda sem acesso: uma tentativa por dia. Para liberar, a Meta pede
+ *  menos de 15% de erro nas últimas 500 chamadas, e cada recusa entra na conta.
+ *  Liberou? O "tentar agora" do painel não espera. */
+export const ESPERA_SEM_ACESSO_MS = 24 * 60 * 60 * 1000;
 
 const APP_SEM_ACESSO = new Set([3, 270, 294]);
 const SEM_PERMISSAO  = new Set([10, 200, 299]);
@@ -43,7 +47,8 @@ export function classificarErro(httpStatus: number, corpo: string): { tipo: Tipo
 export function podeTentar(conta: { situacao?: string | null; verificado_em?: string | null } | null | undefined, agora = Date.now()): boolean {
   if (!conta || !['app_sem_acesso', 'sem_permissao', 'token_invalido'].includes(String(conta.situacao))) return true;
   const quando = Date.parse(String(conta.verificado_em ?? ''));
-  return !Number.isFinite(quando) || agora - quando >= ESPERA_BARRADA_MS;
+  const espera = conta.situacao === 'app_sem_acesso' ? ESPERA_SEM_ACESSO_MS : ESPERA_BARRADA_MS;
+  return !Number.isFinite(quando) || agora - quando >= espera;
 }
 
 /** O corpo que a Meta espera para o canal WhatsApp. */
