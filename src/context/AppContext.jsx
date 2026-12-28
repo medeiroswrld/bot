@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase.js';
 import { kmInteiro } from '../lib/numero.js';
 import { camposDoFunil } from '../lib/funil.js';
 import { comCusto, custoParaGravar, camposDeCusto } from '../lib/trancaFinanceiro.js';
-import { useTrancaFinanceiro } from './useTrancaFinanceiro.js';
+import { useFinanceiro } from './useFinanceiro.js';
 
 const AppContext = createContext();
 
@@ -108,8 +108,6 @@ export const AppProvider = ({ children }) => {
   const [vehicleInterests, setVehicleInterests] = useState([]);
   const [messageTemplates, setMessageTemplates] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
-  const [financialEntries, setFinancialEntries] = useState([]);
-  const [recurringExpenses, setRecurringExpenses] = useState([]);
 
   const [toasts, setToasts] = useState([]);
 
@@ -471,74 +469,11 @@ export const AppProvider = ({ children }) => {
     if (user?.id) await fetchCompanySettings(user.id);
   }, [user?.id, fetchCompanySettings]);
 
-  // ========== Financeiro: cargas e tranca ==========
-  // Cada vez que a área abre ou tranca, a geração muda. Resposta pedida antes é
-  // descartada: senão ela devolveria os valores à memória depois de trancado.
-  const geracaoFinRef = useRef(0);
-  // Valor de compra por carro (`carros_custo`, migration 141).
-  const [custos, setCustos] = useState({});
-
-  const fetchFinancialEntries = useCallback(async (userId) => {
-    const geracao = geracaoFinRef.current;
-    const { data: rows, error } = await supabase
-      .from('financial_entries')
-      .select('*')
-      .eq('user_id', userId)
-      .order('data', { ascending: false });
-    if (error) {
-      console.error('[FIN] erro ao buscar lancamentos:', error.message);
-      return;
-    }
-    if (geracao !== geracaoFinRef.current) return;
-    setFinancialEntries(rows ?? []);
-  }, []);
-
-  const fetchRecurringExpenses = useCallback(async (userId) => {
-    const geracao = geracaoFinRef.current;
-    const { data: rows, error } = await supabase
-      .from('recurring_expenses')
-      .select('*')
-      .eq('user_id', userId)
-      .order('dia', { ascending: true, nullsFirst: false });
-    if (error) {
-      console.error('[FIN] erro ao buscar despesas fixas:', error.message);
-      return;
-    }
-    if (geracao !== geracaoFinRef.current) return;
-    setRecurringExpenses(rows ?? []);
-  }, []);
-
-  const fetchCustos = useCallback(async (userId) => {
-    const geracao = geracaoFinRef.current;
-    const { data: rows, error } = await supabase
-      .from('carros_custo')
-      .select('car_id, valor, observacoes')
-      .eq('user_id', userId);
-    if (error) {
-      console.error('[FIN] erro ao buscar custos:', error.code);
-      return;
-    }
-    if (geracao !== geracaoFinRef.current) return;
-    setCustos(Object.fromEntries(
-      (rows ?? []).map(r => [r.car_id, { valor: r.valor, observacoes: r.observacoes }])
-    ));
-  }, []);
-
-  const esvaziarFinanceiro = useCallback(() => {
-    geracaoFinRef.current += 1;
-    setFinancialEntries([]);
-    setRecurringExpenses([]);
-    setCustos({});
-  }, []);
-
-  const carregarFinanceiro = useCallback(async (userId) => {
-    geracaoFinRef.current += 1;
-    await fetchFinancialEntries(userId);
-    await fetchRecurringExpenses(userId);
-    await fetchCustos(userId);
-  }, [fetchFinancialEntries, fetchRecurringExpenses, fetchCustos]);
-
+  // ========== Financeiro ==========
   const {
+    financialEntries, recurringExpenses, custos,
+    fetchFinancialEntries, fetchRecurringExpenses, fetchCustos, esvaziarFinanceiro, esquecerCusto,
+    addFinancialEntry, removeFinancialEntry, saveRecurringExpense, removeRecurringExpense, lancarFixasDoMes,
     tranca,
     abrir: abrirFinanceiro,
     trancar: trancarFinanceiro,
@@ -546,11 +481,7 @@ export const AppProvider = ({ children }) => {
     trocar: trocarSenhaFinanceiro,
     lerEstado: lerTranca,
     estaTrancado,
-  } = useTrancaFinanceiro({
-    userId: user?.id ?? null,
-    aoAbrir: carregarFinanceiro,
-    aoTrancar: esvaziarFinanceiro,
-  });
+  } = useFinanceiro({ userId: user?.id ?? null, addToast });
 
   // ========== Auth State Listener ==========
   const subscriptionRef = useRef(null);
@@ -931,11 +862,7 @@ export const AppProvider = ({ children }) => {
   // vez de regravar o valor velho por cima do novo.
   const atualizarCusto = async (carId) => {
     if (estaTrancado()) return;
-    setCustos(prev => {
-      const resto = { ...prev };
-      delete resto[carId];
-      return resto;
-    });
+    esquecerCusto(carId);
     await fetchCustos(user.id);
   };
 
@@ -1161,121 +1088,6 @@ export const AppProvider = ({ children }) => {
       console.error('Erro ao remover', error);
       addToast('Erro ao remover veículo.', 'error');
     }
-  };
-
-  // ========== Financeiro ==========
-
-  const addFinancialEntry = async (entrada) => {
-    if (!user?.id) return null;
-    const linha = {
-      user_id: user.id,
-      car_id: entrada.car_id || null,
-      tipo: entrada.tipo,
-      categoria: String(entrada.categoria || '').trim(),
-      valor: Number(entrada.valor) || 0,
-      descricao: entrada.descricao || null,
-      data: entrada.data || new Date().toISOString().slice(0, 10),
-      origem: entrada.origem || 'manual',
-      ref: entrada.ref || null,
-    };
-    const geracao = geracaoFinRef.current;
-    const { data: nova, error } = await supabase
-      .from('financial_entries').insert([linha]).select().single();
-
-    if (error) {
-      // Conflito de `ref` significa que o lancamento automatico ja existe. Nao e
-      // erro: e a idempotencia funcionando (vender, desfazer e vender de novo
-      // nao pode gerar dois lancamentos).
-      if (error.code === '23505') return null;
-      console.error('[FIN] erro ao lancar:', error.message);
-      addToast('Nao consegui salvar o lancamento.', 'error');
-      return null;
-    }
-    if (geracao === geracaoFinRef.current) setFinancialEntries(prev => [nova, ...prev]);
-    return nova;
-  };
-
-  // ── Despesas fixas ────────────────────────────────────────────────────────
-
-  const saveRecurringExpense = async (fixa) => {
-    if (!user?.id) return null;
-    const geracao = geracaoFinRef.current;
-    const linha = {
-      user_id: user.id,
-      categoria: String(fixa.categoria || '').trim(),
-      valor: Number(fixa.valor) || 0,
-      descricao: fixa.descricao || null,
-      dia: fixa.dia ? Number(fixa.dia) : null,
-      ativo: fixa.ativo !== false,
-    };
-    const q = fixa.id
-      ? supabase.from('recurring_expenses').update(linha).eq('id', fixa.id).eq('user_id', user.id)
-      : supabase.from('recurring_expenses').insert([linha]);
-
-    const { data: salva, error } = await q.select().single();
-    if (error) {
-      console.error('[FIN] erro ao salvar despesa fixa:', error.message);
-      addToast('Nao consegui salvar a despesa fixa.', 'error');
-      return null;
-    }
-    if (geracao !== geracaoFinRef.current) return salva;
-    setRecurringExpenses(prev => fixa.id
-      ? prev.map(f => (f.id === salva.id ? salva : f))
-      : [...prev, salva]);
-    return salva;
-  };
-
-  const removeRecurringExpense = async (id) => {
-    if (!user?.id) return;
-    const { error } = await supabase
-      .from('recurring_expenses').delete().eq('id', id).eq('user_id', user.id);
-    if (error) {
-      addToast('Nao consegui excluir a despesa fixa.', 'error');
-      return;
-    }
-    setRecurringExpenses(prev => prev.filter(f => f.id !== id));
-  };
-
-  /**
-   * Lanca as fixas ativas de um mes (AAAA-MM).
-   *
-   * O `ref` "fixo:<id>:<mes>" e o que impede lancar o mesmo mes duas vezes —
-   * inclusive dois usuarios da loja clicando junto, porque a unicidade esta no
-   * banco e nao numa checagem daqui.
-   */
-  const lancarFixasDoMes = async (mes) => {
-    const ativas = recurringExpenses.filter(f => f.ativo);
-    if (!ativas.length) return 0;
-
-    let criadas = 0;
-    for (const f of ativas) {
-      const dia = String(Math.min(Number(f.dia) || 1, 28)).padStart(2, '0');
-      const nova = await addFinancialEntry({
-        tipo: 'despesa',
-        categoria: f.categoria,
-        valor: f.valor,
-        descricao: f.descricao,
-        data: `${mes}-${dia}`,
-        origem: 'manual',
-        ref: `fixo:${f.id}:${mes}`,
-      });
-      if (nova) criadas += 1;
-    }
-    if (criadas) addToast(`${criadas} despesa(s) fixa(s) lancada(s).`, 'success');
-    else addToast('As fixas deste mes ja estavam lancadas.', 'info');
-    return criadas;
-  };
-
-  const removeFinancialEntry = async (id) => {
-    if (!user?.id) return;
-    const { error } = await supabase
-      .from('financial_entries').delete().eq('id', id).eq('user_id', user.id);
-    if (error) {
-      console.error('[FIN] erro ao excluir:', error.message);
-      addToast('Nao consegui excluir o lancamento.', 'error');
-      return;
-    }
-    setFinancialEntries(prev => prev.filter(l => l.id !== id));
   };
 
   // Dois telefones sao o mesmo numero? Compara DDD + 8 digitos finais.

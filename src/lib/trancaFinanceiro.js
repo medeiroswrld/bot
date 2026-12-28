@@ -45,17 +45,18 @@ export function comCusto(carro, custos) {
   return { ...carro, purchase_price: custo.valor, purchase_notes: custo.observacoes };
 }
 
-// Para o banco, 0 é "apague". `aberto` só pode ser verdadeiro quando quem salva
-// viu o valor guardado.
+// Para o banco, zero ou menos é "apague", então vale como o campo vazio.
+// `aberto` só pode ser verdadeiro quando quem salva viu o valor guardado.
 export function custoParaGravar(valor, aberto) {
   if (valor === undefined || valor === null) return null;
-  if (valor === '') return aberto ? 0 : null;
-  const numero = Number(valor);
-  return Number.isFinite(numero) ? numero : null;
+  const numero = Number(valor); // Number('') é 0
+  if (!Number.isFinite(numero)) return null;
+  if (numero <= 0) return aberto ? 0 : null;
+  return numero;
 }
 
-// O que vai no update do carro. Só o campo vazio ('') de um valor que foi
-// carregado apaga; null é campo que ninguém mexeu, e custo não carregado nunca
+// O que vai no update do carro. Só o campo vazio ('') ou zerado de um valor que
+// foi carregado apaga; null é campo que ninguém mexeu, e custo não carregado nunca
 // é apagado por uma edição comum.
 export function camposDeCusto(dados, guardado, areaAberta) {
   const campos = {};

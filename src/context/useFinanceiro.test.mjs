@@ -1,0 +1,258 @@
+// node src/context/useFinanceiro.test.mjs
+//
+// Roda o hook de verdade, com o React de verdade, contra um banco de mentira.
+// A regra conferida em TODA renderização: trancado, não há valor na memória.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+// O cliente do Supabase lê variáveis do Vite, que não existem no node.
+registerHooks({
+  resolve(especificador, contexto, proximo) {
+    if (especificador.endsWith('lib/supabase.js')) {
+      return { url: 'data:text/javascript,export const supabase = globalThis.__supabase;', shortCircuit: true };
+    }
+    return proximo(especificador, contexto);
+  },
+});
+
+// O mínimo de navegador para o React montar um componente que não desenha nada.
+const documento = Object.assign(new EventTarget(), { nodeType: 9, activeElement: null });
+globalThis.document = documento;
+globalThis.window = Object.assign(new EventTarget(), { document: documento, HTMLIFrameElement: class {} });
+const sessao = new Map();
+globalThis.sessionStorage = {
+  getItem: (k) => sessao.get(k) ?? null,
+  setItem: (k, v) => sessao.set(k, v),
+  removeItem: (k) => sessao.delete(k),
+};
+console.error = () => {}; // as falhas simuladas não precisam aparecer
+
+const esperar = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+const LINHAS = {
+  financial_entries: [{ id: 'l1', valor: 900 }],
+  recurring_expenses: [{ id: 'f1', valor: 500, ativo: true, dia: 5, categoria: 'Aluguel' }],
+  carros_custo: [{ car_id: 'c1', valor: 48000, observacoes: 'nota' }],
+};
+
+let banco;
+const novoBanco = (opcoes) => ({
+  temSenha: true, aberto: false, estadoFalha: 0, trancarFalha: false, buscas: 0, ...opcoes,
+});
+const falhaDeRede = { data: null, error: { code: '', message: 'Failed to fetch' } };
+
+const RPC = {
+  financeiro_estado: () => {
+    if (banco.estadoFalha > 0) { banco.estadoFalha -= 1; return falhaDeRede; }
+    const aberto = !banco.temSenha || banco.aberto;
+    const expira = banco.temSenha && aberto ? new Date(Date.now() + 600_000).toISOString() : null;
+    return { data: { tem_senha: banco.temSenha, aberto, expira_em: expira }, error: null };
+  },
+  financeiro_abrir: () => { banco.aberto = true; return { data: { ok: true, restam: 5 }, error: null }; },
+  financeiro_trancar: () => {
+    if (banco.trancarFalha) return falhaDeRede;
+    banco.aberto = false;
+    return { data: null, error: null };
+  },
+};
+
+// Como o banco: fechado, a leitura volta vazia.
+const consulta = (tabela) => {
+  let linha = null;
+  const q = {
+    select: () => q, eq: () => q, order: () => q, single: () => q, update: (l) => { linha = l; return q; },
+    insert: ([l]) => { linha = l; return q; },
+    then: (certo, errado) => esperar(20).then(() => {
+      if (linha) return { data: { id: `novo-${Math.random()}`, ...linha }, error: null };
+      banco.buscas += 1;
+      return { data: !banco.temSenha || banco.aberto ? LINHAS[tabela] : [], error: null };
+    }).then(certo, errado),
+  };
+  return q;
+};
+
+globalThis.__supabase = {
+  rpc: async (funcao) => { await esperar(10); return RPC[funcao](); },
+  from: consulta,
+};
+
+const { createElement } = await import('react');
+const { createRoot } = await import('react-dom/client');
+const { useFinanceiro } = await import('./useFinanceiro.js');
+
+const vazamentos = [];
+const semValores = (f) => f.financialEntries.length === 0 && f.recurringExpenses.length === 0
+  && Object.keys(f.custos).length === 0;
+
+async function montar() {
+  const tela = { atual: null };
+  const container = {
+    nodeType: 1, nodeName: 'DIV', tagName: 'DIV', namespaceURI: 'http://www.w3.org/1999/xhtml',
+    ownerDocument: documento, addEventListener() {}, removeEventListener() {},
+  };
+  const addToast = () => {};
+  function Tela() {
+    tela.atual = useFinanceiro({ userId: 'loja-a', addToast });
+    if (tela.atual.tranca.trancado && !semValores(tela.atual)) vazamentos.push(tela.atual);
+    return null;
+  }
+  const raiz = createRoot(container);
+  raiz.render(createElement(Tela));
+  tela.desmontar = () => raiz.unmount();
+  await esperar(5);
+  return tela;
+}
+
+// A mesma sequência de cargas do login, no AppContext.
+const cargaDoLogin = async (tela) => {
+  await tela.atual.fetchFinancialEntries('loja-a');
+  await tela.atual.fetchRecurringExpenses('loja-a');
+  await tela.atual.fetchCustos('loja-a');
+};
+
+const trancadoESemValores = (tela) => {
+  assert.equal(tela.atual.tranca.trancado, true);
+  assert.deepEqual(
+    [tela.atual.financialEntries, tela.atual.recurringExpenses, tela.atual.custos], [[], [], {}],
+  );
+};
+const abertoComValores = (tela) => {
+  assert.equal(tela.atual.tranca.trancado, false);
+  assert.equal(tela.atual.financialEntries.length, 1);
+  assert.equal(tela.atual.recurringExpenses.length, 1);
+  assert.equal(tela.atual.custos.c1?.valor, 48000);
+};
+
+let ok = 0;
+const caso = async (nome, fn) => {
+  sessao.clear();
+  vazamentos.length = 0;
+  const telas = [];
+  const abrirTela = async () => { const t = await montar(); telas.push(t); return t; };
+  try {
+    await fn(abrirTela);
+    assert.equal(vazamentos.length, 0, 'houve renderização trancada com valores na memória');
+    ok++; console.log(`  ok  ${nome}`);
+  } catch (e) {
+    console.log(`  FALHA ${nome}\n      ${e.message.split('\n').join('\n      ')}`);
+    process.exitCode = 1;
+  }
+  telas.forEach((t) => t.desmontar());
+  await esperar(100);
+};
+
+// Abre com a senha e tranca enquanto a primeira busca ainda está no ar.
+const abrirETrancarNoMeio = async (abrirTela, trancarFalha) => {
+  banco = novoBanco({ trancarFalha });
+  const tela = await abrirTela();
+  await esperar(60);
+  await tela.atual.abrir('012345');
+  await esperar(5);
+  await tela.atual.trancar();
+  await esperar(200);
+  return tela;
+};
+
+await caso('a leitura do estado falhou no login: a carga não põe nada na memória', async (abrirTela) => {
+  banco = novoBanco({ aberto: true, estadoFalha: 1 });
+  const tela = await abrirTela();
+  await esperar(40);
+  await cargaDoLogin(tela);
+  await esperar(20);
+  trancadoESemValores(tela);
+});
+
+await caso('trancou na primeira busca e o trancar falhou no banco', async (abrirTela) => {
+  const tela = await abrirETrancarNoMeio(abrirTela, true);
+  trancadoESemValores(tela);
+});
+
+await caso('depois o foco voltou e o banco trancou: continua sem valores', async (abrirTela) => {
+  const tela = await abrirETrancarNoMeio(abrirTela, true);
+  banco.trancarFalha = false;
+  window.dispatchEvent(new Event('focus'));
+  await esperar(100);
+  assert.equal(banco.aberto, false);
+  trancadoESemValores(tela);
+});
+
+await caso('recarregou com o trancar pendente e o banco ainda aberto', async (abrirTela) => {
+  sessao.set('amply-trancar-pendente', 'loja-a');
+  banco = novoBanco({ aberto: true, trancarFalha: true });
+  const tela = await abrirTela();
+  await esperar(60);
+  await cargaDoLogin(tela);
+  await esperar(20);
+  trancadoESemValores(tela);
+  banco.trancarFalha = false;
+  window.dispatchEvent(new Event('focus'));
+  await esperar(100);
+  assert.equal(banco.aberto, false);
+  trancadoESemValores(tela);
+});
+
+await caso('trancou na primeira busca e o banco trancou na hora', async (abrirTela) => {
+  const tela = await abrirETrancarNoMeio(abrirTela, false);
+  trancadoESemValores(tela);
+});
+
+await caso('loja sem senha: a primeira leitura falha, a segunda abre COM os valores', async (abrirTela) => {
+  banco = novoBanco({ temSenha: false, estadoFalha: 1 });
+  const tela = await abrirTela();
+  await esperar(40);
+  await cargaDoLogin(tela);
+  trancadoESemValores(tela);
+  window.dispatchEvent(new Event('focus'));
+  await esperar();
+  abertoComValores(tela);
+});
+
+await caso('loja sem senha, conexão normal: termina com valores e não fica buscando', async (abrirTela) => {
+  banco = novoBanco({ temSenha: false });
+  const tela = await abrirTela();
+  await cargaDoLogin(tela);
+  await esperar();
+  abertoComValores(tela);
+  const buscas = banco.buscas;
+  assert.ok(buscas <= 6, `buscou ${buscas} vezes`);
+  await esperar();
+  assert.equal(banco.buscas, buscas);
+});
+
+await caso('recarregou aberto, com a carga chegando antes do estado', async (abrirTela) => {
+  banco = novoBanco({ aberto: true });
+  const rpc = globalThis.__supabase.rpc;
+  globalThis.__supabase.rpc = async (f) => { await esperar(150); return rpc(f); };
+  try {
+    const tela = await abrirTela();
+    await cargaDoLogin(tela);
+    await esperar(300);
+    abertoComValores(tela);
+  } finally {
+    globalThis.__supabase.rpc = rpc;
+  }
+});
+
+await caso('lançar as fixas e salvar despesa depois de trancar não repõe nada', async (abrirTela) => {
+  banco = novoBanco({ aberto: true, trancarFalha: true });
+  const tela = await abrirTela();
+  await esperar(60);
+  await cargaDoLogin(tela);
+  await esperar();
+  abertoComValores(tela);
+  const antes = tela.atual; // as funções que a tela já tinha em mãos
+  const lancando = antes.lancarFixasDoMes('2027-01');
+  const salvando = antes.saveRecurringExpense({ categoria: 'Luz', valor: 100 });
+  await esperar(5);
+  await tela.atual.trancar();
+  await lancando;
+  await salvando;
+  // Começadas já trancadas.
+  await tela.atual.addFinancialEntry({ tipo: 'despesa', categoria: 'Luz', valor: 100 });
+  await antes.lancarFixasDoMes('2027-02');
+  await tela.atual.saveRecurringExpense({ categoria: 'Água', valor: 80 });
+  await esperar();
+  trancadoESemValores(tela);
+});
+
+console.log(`\n${ok} casos ok`);
+process.exit(process.exitCode ?? 0);

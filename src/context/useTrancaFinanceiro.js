@@ -41,7 +41,9 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
   // descartada.
   const vezRef = useRef(0);
   const ultimaRef = useRef(0);
-  const limpouRef = useRef(false);
+  // Nasce verdadeiro: o que a carga do login trouxer antes de o banco responder é
+  // descartado, então a primeira resposta aberta busca os valores.
+  const limpouRef = useRef(true);
   const abrindoRef = useRef(false);
   const trancandoRef = useRef(null);
   const pendenteRef = useRef(lerPendente());
@@ -114,8 +116,8 @@ export function useTrancaFinanceiro({ userId, aoAbrir, aoTrancar }) {
       return;
     }
     if (relogioValendo(novo)) ultimaRef.current = ultimaRenovacaoDe(novo.expiraEm);
-    // Só busca de novo se os valores tinham saído da memória; no login comum a
-    // própria carga já os traz.
+    // Busca só se os valores não estão na memória: na primeira resposta e depois
+    // de ter trancado.
     if (limpouRef.current) {
       limpouRef.current = false;
       avisosRef.current.aoAbrir(uid);

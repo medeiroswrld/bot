@@ -137,4 +137,14 @@ caso('fechar tira o prazo e diz se foi sozinho', () => {
   assert.equal(v.fechouSozinho, true);
 });
 
+caso('zero ou menos só apaga o que foi carregado, como o campo vazio', () => {
+  for (const zero of ['0', 0, '-1']) {
+    assert.equal(custoParaGravar(zero, false), null);
+    assert.equal(custoParaGravar(zero, true), 0);
+    assert.deepEqual(camposDeCusto({ purchase_price: zero }, undefined, true), { purchase_price: null }); // não carregado
+    assert.deepEqual(camposDeCusto({ purchase_price: zero }, guardado, false), { purchase_price: null }); // trancado
+    assert.deepEqual(camposDeCusto({ purchase_price: zero }, guardado, true), { purchase_price: 0 });
+  }
+});
+
 console.log(`\n${ok} casos ok`);
