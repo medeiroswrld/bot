@@ -1,7 +1,9 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '../lib/supabase.js';
 import { kmInteiro } from '../lib/numero.js';
 import { camposDoFunil } from '../lib/funil.js';
+import { comCusto, custoParaGravar, camposDeCusto } from '../lib/trancaFinanceiro.js';
+import { useTrancaFinanceiro } from './useTrancaFinanceiro.js';
 
 const AppContext = createContext();
 
@@ -469,6 +471,87 @@ export const AppProvider = ({ children }) => {
     if (user?.id) await fetchCompanySettings(user.id);
   }, [user?.id, fetchCompanySettings]);
 
+  // ========== Financeiro: cargas e tranca ==========
+  // Cada vez que a área abre ou tranca, a geração muda. Resposta pedida antes é
+  // descartada: senão ela devolveria os valores à memória depois de trancado.
+  const geracaoFinRef = useRef(0);
+  // Valor de compra por carro (`carros_custo`, migration 141).
+  const [custos, setCustos] = useState({});
+
+  const fetchFinancialEntries = useCallback(async (userId) => {
+    const geracao = geracaoFinRef.current;
+    const { data: rows, error } = await supabase
+      .from('financial_entries')
+      .select('*')
+      .eq('user_id', userId)
+      .order('data', { ascending: false });
+    if (error) {
+      console.error('[FIN] erro ao buscar lancamentos:', error.message);
+      return;
+    }
+    if (geracao !== geracaoFinRef.current) return;
+    setFinancialEntries(rows ?? []);
+  }, []);
+
+  const fetchRecurringExpenses = useCallback(async (userId) => {
+    const geracao = geracaoFinRef.current;
+    const { data: rows, error } = await supabase
+      .from('recurring_expenses')
+      .select('*')
+      .eq('user_id', userId)
+      .order('dia', { ascending: true, nullsFirst: false });
+    if (error) {
+      console.error('[FIN] erro ao buscar despesas fixas:', error.message);
+      return;
+    }
+    if (geracao !== geracaoFinRef.current) return;
+    setRecurringExpenses(rows ?? []);
+  }, []);
+
+  const fetchCustos = useCallback(async (userId) => {
+    const geracao = geracaoFinRef.current;
+    const { data: rows, error } = await supabase
+      .from('carros_custo')
+      .select('car_id, valor, observacoes')
+      .eq('user_id', userId);
+    if (error) {
+      console.error('[FIN] erro ao buscar custos:', error.code);
+      return;
+    }
+    if (geracao !== geracaoFinRef.current) return;
+    setCustos(Object.fromEntries(
+      (rows ?? []).map(r => [r.car_id, { valor: r.valor, observacoes: r.observacoes }])
+    ));
+  }, []);
+
+  const esvaziarFinanceiro = useCallback(() => {
+    geracaoFinRef.current += 1;
+    setFinancialEntries([]);
+    setRecurringExpenses([]);
+    setCustos({});
+  }, []);
+
+  const carregarFinanceiro = useCallback(async (userId) => {
+    geracaoFinRef.current += 1;
+    await fetchFinancialEntries(userId);
+    await fetchRecurringExpenses(userId);
+    await fetchCustos(userId);
+  }, [fetchFinancialEntries, fetchRecurringExpenses, fetchCustos]);
+
+  const {
+    tranca,
+    abrir: abrirFinanceiro,
+    trancar: trancarFinanceiro,
+    usou: usouFinanceiro,
+    trocar: trocarSenhaFinanceiro,
+    lerEstado: lerTranca,
+    estaTrancado,
+  } = useTrancaFinanceiro({
+    userId: user?.id ?? null,
+    aoAbrir: carregarFinanceiro,
+    aoTrancar: esvaziarFinanceiro,
+  });
+
   // ========== Auth State Listener ==========
   const subscriptionRef = useRef(null);
   // A mesma sequência do login, guardada para o `recarregarDados` (2FA) usar.
@@ -490,6 +573,7 @@ export const AppProvider = ({ children }) => {
         await fetchCampaigns(uid);
         await fetchFinancialEntries(uid);
         await fetchRecurringExpenses(uid);
+        await fetchCustos(uid);
       } catch (err) {
         console.error('[AUTH] Erro ao recarregar dados depois do 2FA:', err);
       }
@@ -522,6 +606,7 @@ export const AppProvider = ({ children }) => {
                 await fetchCampaigns(uid);
                 await fetchFinancialEntries(uid);
                 await fetchRecurringExpenses(uid);
+                await fetchCustos(uid);
               } catch (err) {
                 console.error('[AUTH] Erro ao carregar dados iniciais:', err);
               }
@@ -551,6 +636,7 @@ export const AppProvider = ({ children }) => {
                 await fetchCampaigns(uid);
                 await fetchFinancialEntries(uid);
                 await fetchRecurringExpenses(uid);
+                await fetchCustos(uid);
               } catch (err) {
                 console.error('[AUTH] Erro ao carregar dados pós-login:', err);
               }
@@ -573,8 +659,7 @@ export const AppProvider = ({ children }) => {
           setProfile(null);
           setInventory([]);
           setSoldCars([]);
-          setFinancialEntries([]);
-          setRecurringExpenses([]);
+          esvaziarFinanceiro();
           setLeads([]);
           setAppointments([]);
           setCompanySettings(null);
@@ -603,7 +688,7 @@ export const AppProvider = ({ children }) => {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [fetchProfile, fetchInventory, fetchAppointments, fetchCompanySettings, fetchVehicleInterests, fetchMessageTemplates, fetchCampaigns]);
+  }, [fetchProfile, fetchInventory, fetchAppointments, fetchCompanySettings, fetchVehicleInterests, fetchMessageTemplates, fetchCampaigns, fetchCustos, esvaziarFinanceiro]);
 
   // ========== Auth Actions (Supabase) ==========
   const login = async (email, password) => {
@@ -842,6 +927,18 @@ export const AppProvider = ({ children }) => {
   };
 
   // ========== Actions - Estoque ==========
+  // O custo antigo sai antes da busca: se ela falhar, o formulário abre vazio em
+  // vez de regravar o valor velho por cima do novo.
+  const atualizarCusto = async (carId) => {
+    if (estaTrancado()) return;
+    setCustos(prev => {
+      const resto = { ...prev };
+      delete resto[carId];
+      return resto;
+    });
+    await fetchCustos(user.id);
+  };
+
   const addInventoryCar = async (car) => {
     console.log('[INVENTORY] addInventoryCar chamado. user.id:', user?.id, 'car:', car?.brand, car?.model);
     if (!user?.id) {
@@ -869,7 +966,8 @@ export const AppProvider = ({ children }) => {
         description: car.description || null,
         // Documento do veiculo. Sem estes tres o contrato de venda sai com
         // linha em branco justamente onde ele identifica o bem.
-        purchase_price: car.purchase_price ? Number(car.purchase_price) : null,
+        // Carro novo não tem custo guardado: campo vazio nunca é "apague".
+        purchase_price: custoParaGravar(car.purchase_price, false),
         // Ficha de compra (migration 082). Privada: o bot e o feed selecionam
         // colunas por lista explícita, então nada daqui chega ao cliente.
         purchase_date: car.purchase_date || null,
@@ -885,7 +983,8 @@ export const AppProvider = ({ children }) => {
         video_url: videoUrl,
         status: 'available'
       };
-      console.log('[INVENTORY] Inserindo no Supabase:', insertData);
+      // Valor de compra não vai para o log.
+      console.log('[INVENTORY] Inserindo no Supabase:', { ...insertData, purchase_price: undefined, purchase_notes: undefined });
 
       const { data: newCar, error } = await supabase
         .from('cars')
@@ -900,18 +999,10 @@ export const AppProvider = ({ children }) => {
 
       console.log('[INVENTORY] Veículo criado:', newCar.id);
 
-      // Compra vira despesa no caixa E no custo do carro. Sem isto o lojista
-      // teria que lancar a mao o numero que acabou de digitar no cadastro.
-      if (Number(car.purchase_price) > 0) {
-        await addFinancialEntry({
-          car_id: newCar.id,
-          tipo: 'despesa',
-          categoria: 'Compra de veículos',
-          valor: Number(car.purchase_price),
-          descricao: `${newCar.brand ?? ''} ${newCar.model ?? ''}`.trim(),
-          origem: 'automatico',
-          ref: `compra:${newCar.id}`,
-        });
+      // A despesa da compra é lançada pelo banco (141); aqui só se busca.
+      if (!estaTrancado()) {
+        await fetchFinancialEntries(user.id);
+        await atualizarCusto(newCar.id);
       }
 
       // Chama a sincronização das imagens
@@ -965,10 +1056,10 @@ export const AppProvider = ({ children }) => {
         delete dbUpdates.km;
       }
       if (dbUpdates.year !== undefined) dbUpdates.year = Number(dbUpdates.year);
+      // Custo e observação da compra: trancado, ou sem o valor carregado, um
+      // campo vazio não apaga o que está guardado.
+      Object.assign(dbUpdates, camposDeCusto(dbUpdates, custos[id], !estaTrancado()));
       // Vazio precisa virar null, nao 0: ano do modelo em branco nao e ano zero.
-      if (dbUpdates.purchase_price !== undefined) {
-        dbUpdates.purchase_price = dbUpdates.purchase_price ? Number(dbUpdates.purchase_price) : null;
-      }
       if (dbUpdates.model_year !== undefined) {
         dbUpdates.model_year = dbUpdates.model_year ? Number(dbUpdates.model_year) : null;
       }
@@ -1019,6 +1110,7 @@ export const AppProvider = ({ children }) => {
 
       if (error) throw error;
 
+      await atualizarCusto(id);
       const finalImageUrls = await syncCarImages(id, updates.images || []);
 
       const savedCar = { ...updatedCar, images: finalImageUrls, km: updatedCar.mileage };
@@ -1073,19 +1165,6 @@ export const AppProvider = ({ children }) => {
 
   // ========== Financeiro ==========
 
-  const fetchFinancialEntries = useCallback(async (userId) => {
-    const { data: rows, error } = await supabase
-      .from('financial_entries')
-      .select('*')
-      .eq('user_id', userId)
-      .order('data', { ascending: false });
-    if (error) {
-      console.error('[FIN] erro ao buscar lancamentos:', error.message);
-      return;
-    }
-    setFinancialEntries(rows ?? []);
-  }, []);
-
   const addFinancialEntry = async (entrada) => {
     if (!user?.id) return null;
     const linha = {
@@ -1099,6 +1178,7 @@ export const AppProvider = ({ children }) => {
       origem: entrada.origem || 'manual',
       ref: entrada.ref || null,
     };
+    const geracao = geracaoFinRef.current;
     const { data: nova, error } = await supabase
       .from('financial_entries').insert([linha]).select().single();
 
@@ -1111,27 +1191,15 @@ export const AppProvider = ({ children }) => {
       addToast('Nao consegui salvar o lancamento.', 'error');
       return null;
     }
-    setFinancialEntries(prev => [nova, ...prev]);
+    if (geracao === geracaoFinRef.current) setFinancialEntries(prev => [nova, ...prev]);
     return nova;
   };
 
   // ── Despesas fixas ────────────────────────────────────────────────────────
 
-  const fetchRecurringExpenses = useCallback(async (userId) => {
-    const { data: rows, error } = await supabase
-      .from('recurring_expenses')
-      .select('*')
-      .eq('user_id', userId)
-      .order('dia', { ascending: true, nullsFirst: false });
-    if (error) {
-      console.error('[FIN] erro ao buscar despesas fixas:', error.message);
-      return;
-    }
-    setRecurringExpenses(rows ?? []);
-  }, []);
-
   const saveRecurringExpense = async (fixa) => {
     if (!user?.id) return null;
+    const geracao = geracaoFinRef.current;
     const linha = {
       user_id: user.id,
       categoria: String(fixa.categoria || '').trim(),
@@ -1150,6 +1218,7 @@ export const AppProvider = ({ children }) => {
       addToast('Nao consegui salvar a despesa fixa.', 'error');
       return null;
     }
+    if (geracao !== geracaoFinRef.current) return salva;
     setRecurringExpenses(prev => fixa.id
       ? prev.map(f => (f.id === salva.id ? salva : f))
       : [...prev, salva]);
@@ -1344,21 +1413,11 @@ export const AppProvider = ({ children }) => {
         status: 'vendido',
         images: inventoryCar?.images ?? [],
       }, ...prev]);
-      // ── Lancamento da venda no financeiro ─────────────────────────────────
-      // `ref` garante um por carro: vender, desfazer e vender de novo nao gera
-      // dois. Marcado como automatico pra nao se confundir com o que o lojista
-      // digitou — relatorio que conta a mesma venda duas vezes nao e aberto de
-      // novo.
-      await addFinancialEntry({
-        car_id: inventoryId,
-        tipo: 'receita',
-        categoria: 'Venda de veículos',
-        valor: salePrice,
-        descricao: `${updatedCar.brand ?? ''} ${updatedCar.model ?? ''}`.trim(),
-        data: (saleDate || new Date().toISOString()).slice(0, 10),
-        origem: 'automatico',
-        ref: `venda:${inventoryId}`,
-      });
+      // A receita da venda é lançada pelo banco (141); aqui só se busca.
+      if (!estaTrancado()) {
+        await fetchFinancialEntries(user.id);
+        await atualizarCusto(inventoryId);
+      }
 
       // ── Liga o lead que comprou ────────────────────────────────────────────
       // Sem isto o lead fica parado em "atendimento" pra sempre e nao da pra
@@ -2299,16 +2358,32 @@ export const AppProvider = ({ children }) => {
   const recarregarDados = async () => {
     const uid = user?.id;
     if (!uid) return;
+    // A leitura da tranca feita antes do código também voltou com erro.
+    const tudo = async () => {
+      await lerTranca();
+      await carregarTudoRef.current?.(uid);
+    };
     // Mesmo teto do carregamento do login: uma consulta pendurada não pode
     // deixar o botão do código girando para sempre.
-    await Promise.race([carregarTudoRef.current?.(uid), new Promise((r) => setTimeout(r, 8000))]);
+    await Promise.race([tudo(), new Promise((r) => setTimeout(r, 8000))]);
   };
+
+  // O custo entra no carro só na saída: trancou, `custos` esvazia e ele some de
+  // todas as telas.
+  const estoqueComCusto = useMemo(() => inventory.map(c => comCusto(c, custos)), [inventory, custos]);
+  const vendidosComCusto = useMemo(() => soldCars.map(c => comCusto(c, custos)), [soldCars, custos]);
 
   const value = {
     // Local data spread first, so it doesn't override explicit auth state!
     ...data,
-    inventory,      // Sobrescreve data.inventory (Supabase)
-    soldCars,       // Sobrescreve data.soldCars (Supabase)
+    inventory: estoqueComCusto,   // Sobrescreve data.inventory (Supabase)
+    soldCars: vendidosComCusto,   // Sobrescreve data.soldCars (Supabase)
+    custos,
+    tranca,
+    abrirFinanceiro,
+    trancarFinanceiro,
+    usouFinanceiro,
+    trocarSenhaFinanceiro,
     financialEntries,
     addFinancialEntry,
     removeFinancialEntry,
