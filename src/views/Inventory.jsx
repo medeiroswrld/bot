@@ -14,7 +14,7 @@ import { useDinheiro } from '../lib/useDinheiro.js';
 import { supabase } from '../lib/supabase.js';
 import { miniatura, cartao, grande } from '../lib/imagemUrl.js';
 import { prepararImagem, ehHeic } from '../lib/imagem.js';
-import { comCusto, semCusto, temCusto, pedeCustoNaVenda } from '../lib/trancaFinanceiro.js';
+import { comCusto, semCusto, temCusto, pedeCustoNaVenda, viuOCusto, deveCompletarCusto } from '../lib/trancaFinanceiro.js';
 import MatchFoundModal from './MatchFoundModal.jsx';
 
 const CarPlaceholder = () => (
@@ -189,14 +189,26 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
         video: car.video_url ? { url: car.video_url } : null,
     } : { ...EMPTY_CAR, ...(inicial ?? {}) });
     const [errors, setErrors] = useState({});
+    // Na edição, se a pessoa viu o custo guardado, e se já mexeu nos campos dele.
+    const [visto, setVisto] = useState(() => viuOCusto(tranca.trancado, custos[car?.id]));
+    const [mexeu, setMexeu] = useState(false);
     // Trancou com o formulário aberto: o que veio do banco sai dele. No carro
     // novo não há o que tirar, só o que a pessoa digitou.
     const [viuTrancado, setViuTrancado] = useState(tranca.trancado);
     if (viuTrancado !== tranca.trancado) {
         setViuTrancado(tranca.trancado);
-        if (isEdit && tranca.trancado) setForm(semCusto);
+        if (isEdit && tranca.trancado) {
+            setForm(semCusto);
+            setVisto(false);
+            setMexeu(false);
+        }
     }
-    const custoGuardado = tranca.trancado && Boolean(car?.custo_informado);
+    // A área abriu, ou o custo chegou, depois do formulário.
+    if (isEdit && deveCompletarCusto({ visto, mexeu, trancado: tranca.trancado, guardado: custos[car.id] })) {
+        setVisto(true);
+        setForm(prev => comCusto(prev, custos));
+    }
+    const custoGuardado = !visto && Boolean(car?.custo_informado);
     // Vindo da consulta por placa, o campo já nasce preenchido e não reconsulta.
     const [placa, setPlaca] = useState(inicial?.placa ?? '');
     const [buscandoPlaca, setBuscandoPlaca] = useState(false);
@@ -205,6 +217,7 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
 
     const handleChange = (field, value) => {
         setForm(prev => ({ ...prev, [field]: value }));
+        if (field === 'purchase_price' || field === 'purchase_notes') setMexeu(true);
         if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }));
     };
 
@@ -372,7 +385,7 @@ const CarFormModal = ({ car, isEdit, inicial, onClose, onSave }) => {
                 images: form.images?.length > 0 ? form.images : [],
                 specsImage: form.specsImage,
                 video: form.video,
-            });
+            }, { custoVisto: visto });
             onClose();
         } catch (err) {
             // O AppContext já exibe o toast de erro específico. Mantém o modal aberto.
@@ -1498,7 +1511,7 @@ const Inventory = () => {
     };
 
     const handleAddCar = async (carData) => { const car = await addInventoryCar(carData); await checkMatches(car); };
-    const handleEditCar = async (carData) => { const car = await updateInventoryCar(editCar.id, carData); await checkMatches(car); };
+    const handleEditCar = async (carData, opcoes) => { const car = await updateInventoryCar(editCar.id, carData, opcoes); await checkMatches(car); };
     const handleSell = async (carId, price, date, seller, comprador, veiculo, leadIdComprador) => {
         // O que foi corrigido na tela de venda vale para o contrato desta venda,
         // e nao so para o cadastro: sem o merge, o contrato sairia com o dado

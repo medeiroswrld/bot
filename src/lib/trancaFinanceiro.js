@@ -100,6 +100,41 @@ export function camposDeCusto(dados, guardado, areaAberta) {
   return campos;
 }
 
+// ── A ficha do carro na edição ──────────────────────────────────────────────
+//
+// "A pessoa viu o que está guardado" é anotado pelo formulário, nunca deduzido
+// da tela estar trancada: quem decide somar ou trocar é o banco, e os dois podem
+// discordar (leitura do estado que falhou, trancar que não chegou).
+
+export const viuOCusto = (trancado, guardado) => !trancado && Boolean(guardado);
+
+// O custo chegou com o formulário já aberto: só preenche o que ninguém mexeu.
+export const deveCompletarCusto = ({ visto, mexeu, trancado, guardado }) => (
+  !visto && !mexeu && viuOCusto(trancado, guardado)
+);
+
+// Os campos de custo que vão no update de quem viu. A observação igual à guardada
+// não vai: com o banco trancado sem a tela saber, ela seria somada outra vez.
+export function edicaoVista(dados, guardado, areaAberta) {
+  const campos = camposDeCusto(dados, guardado, areaAberta);
+  if (guardado?.observacoes && dados.purchase_notes === guardado.observacoes) delete campos.purchase_notes;
+  return campos;
+}
+
+export const digitouCusto = (dados) => Boolean(dados.purchase_notes) || Number(dados.purchase_price) > 0;
+
+// Os de quem não viu. Nunca apaga. `linha` é o que o banco deixou ler agora: se
+// veio, ele está aberto e trocaria a observação, então ela vai junto da antiga, e
+// o custo guardado não é trocado. Sem linha, vai o digitado.
+export function edicaoSemVer(dados, linha) {
+  const campos = {};
+  if (Number(dados.purchase_price) > 0 && linha?.valor == null) campos.purchase_price = Number(dados.purchase_price);
+  if (dados.purchase_notes) {
+    campos.purchase_notes = linha?.observacoes ? `${linha.observacoes}\n${dados.purchase_notes}` : dados.purchase_notes;
+  }
+  return campos;
+}
+
 // ── Estado da tranca ────────────────────────────────────────────────────────
 
 export const ESTADO_INICIAL = Object.freeze({

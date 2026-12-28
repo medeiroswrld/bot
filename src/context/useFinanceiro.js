@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase.js';
 import { useTrancaFinanceiro } from './useTrancaFinanceiro.js';
+import { edicaoVista, edicaoSemVer, digitouCusto } from '../lib/trancaFinanceiro.js';
 
 // Os valores do financeiro em memória: lançamentos, despesas fixas e o custo de
 // cada carro. Tudo o que entra ou sai dessa memória passa por aqui.
@@ -98,6 +99,22 @@ export function useFinanceiro({ userId, addToast }) {
     tranca, abrir, trancar, usou, trocar, lerEstado, estaTrancado,
   } = useTrancaFinanceiro({ userId, aoAbrir: carregarFinanceiro, aoTrancar: esvaziarFinanceiro });
   useEffect(() => { estaTrancadoRef.current = estaTrancado; }, [estaTrancado]);
+
+  // Os campos de custo para salvar a edição de um carro. `custos` é o de quando o
+  // salvar começou; o que se lê aqui não vai para o estado nem para o log.
+  const custoDaEdicao = async (carId, dados, visto) => {
+    if (visto) return edicaoVista(dados, custos[carId], !estaTrancado());
+    if (!digitouCusto(dados)) return {};
+    const { data: linha, error } = await supabase
+      .from('carros_custo')
+      .select('valor, observacoes')
+      .eq('car_id', carId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    // PGRST205: a tabela ainda não existe (banco sem a 141).
+    if (error && error.code !== 'PGRST205') throw error;
+    return edicaoSemVer(dados, linha);
+  };
 
   const addFinancialEntry = async (entrada) => {
     if (!userId) return null;
@@ -214,7 +231,7 @@ export function useFinanceiro({ userId, addToast }) {
 
   return {
     financialEntries, recurringExpenses, custos,
-    fetchFinancialEntries, fetchRecurringExpenses, fetchCustos, esvaziarFinanceiro, esquecerCusto,
+    fetchFinancialEntries, fetchRecurringExpenses, fetchCustos, esvaziarFinanceiro, esquecerCusto, custoDaEdicao,
     addFinancialEntry, removeFinancialEntry, saveRecurringExpense, removeRecurringExpense, lancarFixasDoMes,
     tranca, abrir, trancar, usou, trocar, lerEstado, estaTrancado,
   };

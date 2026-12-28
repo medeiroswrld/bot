@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useEffect, use
 import { supabase } from '../lib/supabase.js';
 import { kmInteiro } from '../lib/numero.js';
 import { camposDoFunil } from '../lib/funil.js';
-import { comCusto, custoParaGravar, camposDeCusto } from '../lib/trancaFinanceiro.js';
+import { comCusto, custoParaGravar } from '../lib/trancaFinanceiro.js';
 import { useFinanceiro } from './useFinanceiro.js';
 
 const AppContext = createContext();
@@ -472,7 +472,7 @@ export const AppProvider = ({ children }) => {
   // ========== Financeiro ==========
   const {
     financialEntries, recurringExpenses, custos,
-    fetchFinancialEntries, fetchRecurringExpenses, fetchCustos, esvaziarFinanceiro, esquecerCusto,
+    fetchFinancialEntries, fetchRecurringExpenses, fetchCustos, esvaziarFinanceiro, esquecerCusto, custoDaEdicao,
     addFinancialEntry, removeFinancialEntry, saveRecurringExpense, removeRecurringExpense, lancarFixasDoMes,
     tranca,
     abrir: abrirFinanceiro,
@@ -946,7 +946,8 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  const updateInventoryCar = async (id, updates) => {
+  // `custoVisto` vem do formulário: a pessoa viu o custo guardado. Não é coluna.
+  const updateInventoryCar = async (id, updates, { custoVisto = false } = {}) => {
     if (!user?.id) return;
     try {
       const dbUpdates = { ...updates };
@@ -983,9 +984,12 @@ export const AppProvider = ({ children }) => {
         delete dbUpdates.km;
       }
       if (dbUpdates.year !== undefined) dbUpdates.year = Number(dbUpdates.year);
-      // Custo e observação da compra: trancado, ou sem o valor carregado, um
-      // campo vazio não apaga o que está guardado.
-      Object.assign(dbUpdates, camposDeCusto(dbUpdates, custos[id], !estaTrancado()));
+      // Custo e observação da compra: quem não viu o que está guardado não
+      // troca nem apaga.
+      const camposCusto = await custoDaEdicao(id, dbUpdates, custoVisto);
+      delete dbUpdates.purchase_price;
+      delete dbUpdates.purchase_notes;
+      Object.assign(dbUpdates, camposCusto);
       // Vazio precisa virar null, nao 0: ano do modelo em branco nao e ano zero.
       if (dbUpdates.model_year !== undefined) {
         dbUpdates.model_year = dbUpdates.model_year ? Number(dbUpdates.model_year) : null;

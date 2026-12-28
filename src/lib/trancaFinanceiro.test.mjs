@@ -6,6 +6,7 @@ import {
   relogioValendo, ultimaRenovacaoDe, ESTADO_INICIAL,
   SEM_CONEXAO, telaDoPortao, mantemSenha, conferirSenhasNovas, semCusto, temCusto, pedeCustoNaVenda,
   anuncioSemCusto, desempenhoSemCusto,
+  viuOCusto, deveCompletarCusto, edicaoVista, digitouCusto, edicaoSemVer,
 } from './trancaFinanceiro.js';
 
 let ok = 0;
@@ -200,6 +201,45 @@ caso('relatório de anúncios pedido trancado não guarda lucro, margem nem cust
     desempenhoSemCusto({ car_id: 'c', price: 9, purchase_price: 5, margem: 4 }),
     { car_id: 'c', price: 9, purchase_price: null, margem: null },
   );
+});
+
+caso('a ficha só viu o custo se foi preenchida aberta e com ele carregado', () => {
+  assert.equal(viuOCusto(false, guardado), true);
+  assert.equal(viuOCusto(true, guardado), false);
+  assert.equal(viuOCusto(false, undefined), false);
+});
+
+caso('aberta trancada, ou antes de o custo chegar: completa só o que ninguém mexeu', () => {
+  const ficha = { visto: false, mexeu: false, trancado: false, guardado };
+  assert.equal(deveCompletarCusto(ficha), true);
+  assert.equal(deveCompletarCusto({ ...ficha, trancado: true }), false); // aberta trancada, ainda trancada
+  assert.equal(deveCompletarCusto({ ...ficha, guardado: undefined }), false); // o custo ainda não chegou
+  assert.equal(deveCompletarCusto({ ...ficha, mexeu: true }), false); // já digitou: fica sem ver até fechar
+  assert.equal(deveCompletarCusto({ ...ficha, visto: true }), false);
+});
+
+caso('quem viu: observação igual à guardada não vai, e limpar apaga', () => {
+  assert.deepEqual(edicaoVista({ price: 1, purchase_price: 48000, purchase_notes: 'nota' }, guardado, true), { purchase_price: 48000 });
+  assert.deepEqual(edicaoVista({ purchase_notes: 'nota' }, guardado, false), {}); // trancou no meio do salvar
+  assert.deepEqual(edicaoVista({ purchase_notes: 'nota nova' }, guardado, true), { purchase_notes: 'nota nova' });
+  assert.deepEqual(edicaoVista(vazios, guardado, true), { purchase_price: 0, purchase_notes: '' });
+});
+
+caso('quem não viu nunca apaga', () => {
+  for (const dados of [vazios, { purchase_price: '0', purchase_notes: '' }, { purchase_price: null, purchase_notes: null }, {}]) {
+    assert.equal(digitouCusto(dados), false);
+    assert.deepEqual(edicaoSemVer(dados, guardado), {});
+    assert.deepEqual(edicaoSemVer(dados, null), {});
+  }
+});
+
+caso('quem não viu junta a observação e não troca o custo', () => {
+  const dados = { purchase_price: '100', purchase_notes: 'pneu novo' };
+  assert.equal(digitouCusto(dados), true);
+  assert.deepEqual(edicaoSemVer(dados, guardado), { purchase_notes: 'nota\npneu novo' });
+  assert.deepEqual(edicaoSemVer(dados, null), { purchase_price: 100, purchase_notes: 'pneu novo' });
+  assert.deepEqual(edicaoSemVer(dados, { valor: null, observacoes: 'só nota' }), { purchase_price: 100, purchase_notes: 'só nota\npneu novo' });
+  assert.deepEqual(edicaoSemVer(dados, { valor: 10, observacoes: null }), { purchase_notes: 'pneu novo' });
 });
 
 console.log(`\n${ok} casos ok`);

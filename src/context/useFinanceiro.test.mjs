@@ -36,7 +36,7 @@ const LINHAS = {
 
 let banco;
 const novoBanco = (opcoes) => ({
-  temSenha: true, aberto: false, estadoFalha: 0, trancarFalha: false, buscas: 0, ...opcoes,
+  temSenha: true, aberto: false, estadoFalha: 0, trancarFalha: false, buscas: 0, leituras: 0, custoErro: null, ...opcoes,
 });
 const falhaDeRede = { data: null, error: { code: '', message: 'Failed to fetch' } };
 
@@ -58,8 +58,17 @@ const RPC = {
 // Como o banco: fechado, a leitura volta vazia.
 const consulta = (tabela) => {
   let linha = null;
+  const filtros = {};
   const q = {
-    select: () => q, eq: () => q, order: () => q, single: () => q, update: (l) => { linha = l; return q; },
+    // A leitura de um carro só, antes de salvar a ficha.
+    maybeSingle: async () => {
+      await esperar(10);
+      banco.leituras += 1;
+      if (banco.custoErro) return { data: null, error: banco.custoErro };
+      const visiveis = !banco.temSenha || banco.aberto ? LINHAS[tabela] : [];
+      return { data: visiveis.find((l) => l.car_id === filtros.car_id) ?? null, error: null };
+    },
+    select: () => q, eq: (coluna, valor) => { filtros[coluna] = valor; return q; }, order: () => q, single: () => q, update: (l) => { linha = l; return q; },
     insert: ([l]) => { linha = l; return q; },
     then: (certo, errado) => esperar(20).then(() => {
       if (linha) return { data: { id: `novo-${Math.random()}`, ...linha }, error: null };
@@ -266,6 +275,75 @@ await caso('lançar as fixas e salvar despesa depois de trancar não repõe nada
   await tela.atual.saveRecurringExpense({ categoria: 'Água', valor: 80 });
   await esperar();
   trancadoESemValores(tela);
+});
+
+// ── A ficha do carro na hora de salvar ──────────────────────────────────────
+const digitado = { purchase_price: '100', purchase_notes: 'pneu novo' };
+
+await caso('loja sem senha com a leitura do estado falhando: a observação é somada', async (abrirTela) => {
+  banco = novoBanco({ temSenha: false, estadoFalha: 1 });
+  const tela = await abrirTela();
+  await esperar(60);
+  assert.equal(tela.atual.tranca.trancado, true);
+  assert.deepEqual(await tela.atual.custoDaEdicao('c1', digitado, false), { purchase_notes: 'nota\npneu novo' });
+  trancadoESemValores(tela); // o que foi lido não fica na memória
+});
+
+await caso('o trancar não chegou ao banco: a observação é somada', async (abrirTela) => {
+  const tela = await abrirETrancarNoMeio(abrirTela, true);
+  assert.equal(banco.aberto, true);
+  assert.deepEqual(await tela.atual.custoDaEdicao('c1', digitado, false), { purchase_notes: 'nota\npneu novo' });
+  trancadoESemValores(tela);
+});
+
+await caso('banco trancado: vai só o digitado, e o gatilho soma', async (abrirTela) => {
+  banco = novoBanco({});
+  const tela = await abrirTela();
+  await esperar(60);
+  assert.deepEqual(await tela.atual.custoDaEdicao('c1', digitado, false), { purchase_price: 100, purchase_notes: 'pneu novo' });
+});
+
+await caso('digitou e limpou sem ter visto: nada vai e nada é lido', async (abrirTela) => {
+  banco = novoBanco({ aberto: true });
+  const tela = await abrirTela();
+  await esperar(60);
+  assert.deepEqual(await tela.atual.custoDaEdicao('c1', { purchase_price: '', purchase_notes: '' }, false), {});
+  assert.equal(banco.leituras, 0);
+});
+
+await caso('a leitura falhou: o salvar falha; tabela que não existe vale como sem linha', async (abrirTela) => {
+  banco = novoBanco({ aberto: true });
+  const tela = await abrirTela();
+  await esperar(60);
+  banco.custoErro = falhaDeRede.error;
+  await assert.rejects(tela.atual.custoDaEdicao('c1', digitado, false), falhaDeRede.error);
+  banco.custoErro = { code: 'PGRST205', message: 'Could not find the table' };
+  assert.deepEqual(await tela.atual.custoDaEdicao('c1', digitado, false), { purchase_price: 100, purchase_notes: 'pneu novo' });
+});
+
+await caso('quem viu não relê, e a observação igual não vai de novo', async (abrirTela) => {
+  banco = novoBanco({ aberto: true });
+  const tela = await abrirTela();
+  await esperar();
+  abertoComValores(tela);
+  const salvar = tela.atual.custoDaEdicao; // as funções de quando o salvar começou
+  await tela.atual.trancar();
+  await esperar(20);
+  assert.deepEqual(await salvar('c1', { purchase_price: 48000, purchase_notes: 'nota' }, true), { purchase_price: 48000 });
+  assert.equal(banco.leituras, 0);
+});
+
+await caso('carro que só tem observação: quem não viu soma e informa o custo', async (abrirTela) => {
+  const antes = LINHAS.carros_custo;
+  LINHAS.carros_custo = [{ car_id: 'c2', valor: null, observacoes: 'só nota' }];
+  try {
+    banco = novoBanco({ temSenha: false, estadoFalha: 1 });
+    const tela = await abrirTela();
+    await esperar(60);
+    assert.deepEqual(await tela.atual.custoDaEdicao('c2', digitado, false), { purchase_price: 100, purchase_notes: 'só nota\npneu novo' });
+  } finally {
+    LINHAS.carros_custo = antes;
+  }
 });
 
 console.log(`\n${ok} casos ok`);
