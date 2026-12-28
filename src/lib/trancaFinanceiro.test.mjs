@@ -5,7 +5,7 @@ import {
   limiteLocal, camposDeCusto, estadoDaResposta, estadoDoErro, fechar, visaoDaTranca,
   relogioValendo, ultimaRenovacaoDe, ESTADO_INICIAL,
   SEM_CONEXAO, telaDoPortao, mantemSenha, conferirSenhasNovas, semCusto, temCusto, pedeCustoNaVenda,
-  anuncioSemCusto, desempenhoSemCusto,
+  desempenhoSemCusto,
   viuOCusto, deveCompletarCusto, edicaoVista, digitouCusto, edicaoSemVer,
 } from './trancaFinanceiro.js';
 
@@ -192,11 +192,7 @@ caso('a venda só pergunta o custo de quem não tem', () => {
   assert.equal(pedeCustoNaVenda({ purchase_price: '50' }), false); // antes da 141
 });
 
-caso('relatório de anúncios pedido trancado não guarda lucro, margem nem custo', () => {
-  assert.deepEqual(
-    anuncioSemCusto({ vendas: 2, faturamento: 100, lucro: 40, vendas_com_custo: 2, lucro_apos_anuncio: 30 }),
-    { vendas: 2, faturamento: 100, lucro: 0, vendas_com_custo: 0, lucro_apos_anuncio: null },
-  );
+caso('relatório por carro pedido trancado não guarda margem nem custo', () => {
   assert.deepEqual(
     desempenhoSemCusto({ car_id: 'c', price: 9, purchase_price: 5, margem: 4 }),
     { car_id: 'c', price: 9, purchase_price: null, margem: null },

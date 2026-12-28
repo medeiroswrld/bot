@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Só começa com a parte 1 publicada e junta na `main`. Ramo novo a partir da `main`: `feat/financeiro-fechamento`.
-- Migrações 143, 144 e 145. A 142 é da tela de Anúncios (outra sessão). Conferir os números livres em todos os ramos antes de criar.
+- Migrações 144, 145 e 146. A 142 é da tela de Anúncios, já publicada, e a 143 é da parte 1. Conferir os números livres em todos os ramos antes de criar.
 - Nada em produção, nenhum push e nenhum pacote novo durante as tarefas. Publicar é a Task 7, com ok do João em cada passo.
 - Toda tabela nova: RLS "é da sua loja", mais as regras restritivas `mfa_ok()` e `financeiro_liberado()`, como na 141. Toda função `security definer`: `set search_path = ''`, começa conferindo `mfa_ok()` e `financeiro_liberado()`, e revoga `public` e `anon`.
 - Trancado: a função do fechamento recusa com `42501`. Nunca devolve zeros no lugar dos valores.
@@ -42,9 +42,9 @@
 
 | Arquivo | Papel |
 |---|---|
-| `supabase/migrations/143_lancamentos_do_mes.sql` | mês e situação do lançamento, contas de todo mês, gasto de anúncios como lançamento |
-| `supabase/migrations/144_anuncios_por_carro.sql` | parte de cada carro no gasto, por mês |
-| `supabase/migrations/145_fechamento_do_mes.sql` | a conta do mês, fechar, reabrir, proteção do mês fechado |
+| `supabase/migrations/144_lancamentos_do_mes.sql` | mês e situação do lançamento, contas de todo mês, gasto de anúncios como lançamento |
+| `supabase/migrations/145_anuncios_por_carro.sql` | parte de cada carro no gasto, por mês |
+| `supabase/migrations/146_fechamento_do_mes.sql` | a conta do mês, fechar, reabrir, proteção do mês fechado |
 | `supabase/tests/fechamento.sql.test.mjs` | testes das três |
 | `src/lib/fechamento.js` + `.test.mjs` | textos, linhas e mês inicial, sem React |
 | `src/context/useFechamento.js` | chamadas do fechamento |
@@ -57,14 +57,14 @@
 ### Task 1: Lançamento com mês e situação, e contas que entram sozinhas
 
 **Files:**
-- Create: `supabase/migrations/143_lancamentos_do_mes.sql`
+- Create: `supabase/migrations/144_lancamentos_do_mes.sql`
 - Create: `supabase/tests/esqueleto.mjs` (o esqueleto do Supabase e os ajudantes `sessao`, `q`, `um`, tirados de `financeiro.sql.test.mjs`, que passa a importá-los)
 - Test: `supabase/tests/fechamento.sql.test.mjs`
 
 **Interfaces — Produces:**
 - `financial_entries`: `mes date not null` (dia 1), `situacao text not null default 'confirmado'` (`para_conferir` | `confirmado` | `descartado`), `previsto boolean not null default false`, `nao_repetido boolean not null default false`.
 - `recurring_expenses`: `valor_muda boolean not null default false`, `vence_mes_seguinte boolean not null default false`, `desde date not null default` (dia 1 do mês atual).
-- `public.dia_da_venda(timestamptz) returns date`: mesmo corpo da 142. Se ela já existir, `create or replace` com o texto idêntico.
+- `public.dia_da_venda(timestamptz) returns date` já existe (142): usar, sem criar outra.
 - `public.hoje_da_loja() returns date`.
 - `public.financeiro_preparar_mes(p_mes date) returns void`.
 - `ref` das contas: `fixo:<id>:<AAAA-MM>` (a mesma de hoje). `ref` dos anúncios: `anuncios:<AAAA-MM>`, categoria `Anúncios`.
@@ -81,13 +81,13 @@
   - anúncios: gastos de 10,50 e 20,25 em janeiro criam `anuncios:2027-01` com 30,75. Mais 5,00 e preparar de novo: 35,75, ainda um só. Sem gasto, sem lançamento;
   - trancado, `preparar` recusa com `42501`; a loja B não enxerga nem cria nada da loja A.
 - [ ] **Step 3: Rodar e ver falhar.** `node supabase/tests/fechamento.sql.test.mjs` → erro "column mes does not exist".
-- [ ] **Step 4: Escrever a 143.** Inserir com `on conflict (user_id, ref) where ref is not null do nothing`; só o de anúncios atualiza o valor, e nunca muda a `situacao`. "Valor do mês passado" é o do último lançamento `confirmado` com a mesma conta, senão `recurring_expenses.valor`. As contas já cadastradas em Energia elétrica, Água e esgoto e Impostos passam a `valor_muda = true`. Bloco "Para voltar atrás" no fim.
-- [ ] **Step 5: Rodar e ver passar,** aplicando a 143 duas vezes. Os outros testes SQL continuam verdes.
-- [ ] **Step 6: Commit** `feat(financeiro): contas de todo mês e anúncios entram sozinhos (143)`
+- [ ] **Step 4: Escrever a 144.** Inserir com `on conflict (user_id, ref) where ref is not null do nothing`; só o de anúncios atualiza o valor, e nunca muda a `situacao`. "Valor do mês passado" é o do último lançamento `confirmado` com a mesma conta, senão `recurring_expenses.valor`. As contas já cadastradas em Energia elétrica, Água e esgoto e Impostos passam a `valor_muda = true`. Bloco "Para voltar atrás" no fim.
+- [ ] **Step 5: Rodar e ver passar,** aplicando a 144 duas vezes. Os outros testes SQL continuam verdes.
+- [ ] **Step 6: Commit** `feat(financeiro): contas de todo mês e anúncios entram sozinhos (144)`
 
 ### Task 2: Quanto cada carro gastou de anúncio no mês
 
-**Files:** Create `supabase/migrations/144_anuncios_por_carro.sql`. Test: `supabase/tests/fechamento.sql.test.mjs`.
+**Files:** Create `supabase/migrations/145_anuncios_por_carro.sql`. Test: `supabase/tests/fechamento.sql.test.mjs`.
 
 **Interfaces:**
 - Consumes: `ad_insights(user_id, ad_id, dia, spend)`, `ad_referrals(user_id, source_id, lead_id, ctwa_clid, created_at)`, `lead_carros(user_id, lead_id, car_id)`.
@@ -104,12 +104,12 @@
   - para cada mês, `sum(valor)` da view = `sum(spend)`;
   - a loja B não aparece para a loja A; `carro_desempenho.custo_anuncio` do carro X = soma dele na view.
 - [ ] **Step 2: Rodar e ver falhar** → "relation anuncio_gasto_por_carro does not exist".
-- [ ] **Step 3: Escrever a 144.** Recriar `carro_desempenho` com as mesmas colunas, na mesma ordem e com o comentário novo.
-- [ ] **Step 4: Rodar e ver passar.** Commit `feat(financeiro): gasto de anúncio por carro e por mês (144)`
+- [ ] **Step 3: Escrever a 145.** Recriar `carro_desempenho` com as mesmas colunas, na mesma ordem e com o comentário novo.
+- [ ] **Step 4: Rodar e ver passar.** Commit `feat(financeiro): gasto de anúncio por carro e por mês (145)`
 
 ### Task 3: A conta do mês
 
-**Files:** Create `supabase/migrations/145_fechamento_do_mes.sql`. Test: `supabase/tests/fechamento.sql.test.mjs`.
+**Files:** Create `supabase/migrations/146_fechamento_do_mes.sql`. Test: `supabase/tests/fechamento.sql.test.mjs`.
 
 **Interfaces — Produces:** `public.fechamento_do_mes(p_mes date) returns jsonb`, `stable`, `security invoker`:
 
@@ -153,11 +153,11 @@
   - mais de 1.000 lançamentos no mês somam todos;
   - trancado: `42501`. Loja B não vê a A.
 - [ ] **Step 2: Rodar e ver falhar.** **Step 3: Escrever a função.** **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit** `feat(financeiro): a conta do mês num lugar só (145)`
+- [ ] **Step 5: Commit** `feat(financeiro): a conta do mês num lugar só (146)`
 
 ### Task 4: Fechar, reabrir e o que chega atrasado
 
-**Files:** Modify `supabase/migrations/145_fechamento_do_mes.sql`. Test: `supabase/tests/fechamento.sql.test.mjs`.
+**Files:** Modify `supabase/migrations/146_fechamento_do_mes.sql`. Test: `supabase/tests/fechamento.sql.test.mjs`.
 
 **Interfaces — Produces:**
 - Tabela `financeiro_fechamentos (id, user_id, mes, resumo jsonb, fechado_em, reaberto_em)`, um único fechamento ativo por loja e mês. A loja só lê; quem escreve são as funções.
@@ -182,7 +182,7 @@
   - anúncios: `preparar` num mês fechado não muda nada;
   - trancado, as três funções recusam. Um `insert` direto em `financeiro_fechamentos` pelo login da loja é recusado.
 - [ ] **Step 2: Rodar e ver falhar.** **Step 3: Escrever.** **Step 4: Rodar e ver passar.**
-- [ ] **Step 5: Commit** `feat(financeiro): fechar e reabrir o mês (145)`
+- [ ] **Step 5: Commit** `feat(financeiro): fechar e reabrir o mês (146)`
 
 ### Task 5: Textos, dados da tela e contas já existentes
 
@@ -210,7 +210,7 @@
 | `carro_sem_custo` | "Onix 2020 vendido sem valor de compra" | Informar |
 | `marketing_repetido` | "Marketing de R$ 1.500,00 é o mesmo gasto dos anúncios?" | É o mesmo, É outro |
 
-  Mais de 3 carros sem valor de compra viram uma linha: "12 carros vendidos sem valor de compra" · Preencher. Um teste lê a 145 e confere que a lista de `CATEGORIAS_PARTE_DA_VENDA` é igual à do SQL.
+  Mais de 3 carros sem valor de compra viram uma linha: "12 carros vendidos sem valor de compra" · Preencher. Um teste lê a 146 e confere que a lista de `CATEGORIAS_PARTE_DA_VENDA` é igual à do SQL.
 - [ ] **Step 2: Rodar e ver falhar.** **Step 3: Implementar.**
   - `fetchFinancialEntries` busca só `situacao = 'confirmado'`: Caixa e ficha do carro nunca contam o que falta conferir.
   - `removeFinancialEntry`: com `ref` `fixo:` ou `anuncios:`, grava `descartado` em vez de apagar.
@@ -239,9 +239,9 @@
 Cada passo em produção precisa do ok do João na hora. **Push na `main` publica o site sozinho.**
 
 - [ ] **Step 1:** revisão final do ramo inteiro e todos os testes verdes.
-- [ ] **Step 2: Só leitura:** 143, 144 e 145 ainda não existem; as definições de `carro_desempenho` e `dia_da_venda` na produção são as que o teste usou.
-- [ ] **Step 3:** aplicar 143, 144 e 145 com `lock_timeout = '5s'`. O site antigo continua funcionando: as colunas novas têm valor padrão. Conferir: mesma quantidade e soma de lançamentos, todos com `mes`.
+- [ ] **Step 2: Só leitura:** 144, 145 e 146 ainda não existem; as definições de `carro_desempenho` e `dia_da_venda` na produção são as que o teste usou.
+- [ ] **Step 3:** aplicar 144, 145 e 146 com `lock_timeout = '5s'`. O site antigo continua funcionando: as colunas novas têm valor padrão. Conferir: mesma quantidade e soma de lançamentos, todos com `mes`.
 - [ ] **Step 4:** juntar na `main`. Conferir no endereço real com a conta de teste: preparar, confirmar uma conta, fechar e reabrir.
 - [ ] **Step 5:** com uma loja escolhida pelo João, preencher contas e valores de compra e comparar o resultado com o fechamento que ela faz hoje.
 
-**Para voltar atrás:** primeiro o site antigo, depois o bloco do fim da 145, da 144 e da 143. Os lançamentos `para_conferir` e `descartado` precisam sair antes, porque o site antigo contaria todos.
+**Para voltar atrás:** primeiro o site antigo, depois o bloco do fim da 146, da 145 e da 144. Os lançamentos `para_conferir` e `descartado` precisam sair antes, porque o site antigo contaria todos.

@@ -482,6 +482,7 @@ commit;
 --   drop view if exists public.anuncio_desempenho;
 --   drop view if exists public.vendas_prontas_para_nf;
 --   drop table public.carros_custo;
---   -- Aqui, rodar de novo: as seções 7 e 8 da 139, o bloco da view na 112 e a
---   -- seção 3 da 131 (sem ela a view da 112 fica aberta para todas as lojas).
+--   -- Aqui, rodar de novo: as seções 7 e 8 da 139, o bloco da view na 112, a
+--   -- seção 3 da 131 (sem ela a view da 112 fica aberta para todas as lojas) e a
+--   -- seção 4 da 142 (a ligar_venda da 143 conta com o gatilho que saiu).
 --   commit;

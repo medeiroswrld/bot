@@ -57,14 +57,19 @@ const soLeitor = {
 // dias soltos (vendas): a linha ligaria um dia de venda ao zero do dia
 // seguinte e desenharia um serrote que sugere queda onde só houve um dia sem
 // venda.
+//
+// Dois gráficos empilhados podem dividir o mesmo dia em foco: `foco` diz qual é
+// e `aoFocar` avisa quando muda. `semDias` tira os rótulos do de cima.
 export const GraficoDeLinha = ({
   pontos, cor = 'var(--serie-1)', formatar = (v) => v.toLocaleString('pt-BR'),
   formatarEixo, inteiro = false, colunas = false, nome = 'Valor', vazio = 'Sem registros no período.',
+  altura: H = 208, semDias = false, passo = 'dia', foco: focoDeFora, aoFocar,
 }) => {
   const [ref, W] = useLargura();
-  const [sobre, setSobre] = useState(null);
-  const H = 208;
-  const m = { cima: 12, direita: 14, baixo: 26, esquerda: 46 };
+  const [focoProprio, setFocoProprio] = useState(null);
+  const sobre = aoFocar ? focoDeFora : focoProprio;
+  const setSobre = aoFocar ?? setFocoProprio;
+  const m = { cima: 12, direita: 14, baixo: semDias ? 8 : 26, esquerda: 46 };
   const eixo = formatarEixo ?? ((v) => (v >= 10000 ? compacto.format(v) : v.toLocaleString('pt-BR')));
 
   const tudoZero = pontos.every((p) => !p.valor);
@@ -119,7 +124,7 @@ export const GraficoDeLinha = ({
       )}
 
       {W > 0 && !tudoZero && (
-        <svg width={W} height={H} role="img" aria-label={`${nome} por dia`}
+        <svg width={W} height={H} role="img" aria-label={`${nome} por ${passo}`}
           style={{ display: 'block', touchAction: 'pan-y' }}
           onPointerMove={aoMover} onPointerDown={aoMover} onPointerLeave={() => setSobre(null)}>
           {lista.map((v) => (
@@ -132,7 +137,7 @@ export const GraficoDeLinha = ({
             </g>
           ))}
 
-          {pontos.map((p, i) => mostra(i) && (
+          {!semDias && pontos.map((p, i) => mostra(i) && (
             <text key={i} x={x(i)} y={H - 8} className="grafico-marca"
               textAnchor={colunas ? 'middle' : i === 0 ? 'start' : i === ultimo ? 'end' : 'middle'}
               style={i === foco && sobre != null ? { fill: 'var(--text-primary)', fontWeight: 600 } : undefined}>
@@ -176,8 +181,8 @@ export const GraficoDeLinha = ({
       )}
 
       <table style={soLeitor}>
-        <caption>{nome} por dia</caption>
-        <thead><tr><th>Dia</th><th>{nome}</th></tr></thead>
+        <caption>{nome} por {passo}</caption>
+        <thead><tr><th>{passo === 'dia' ? 'Dia' : 'Semana'}</th><th>{nome}</th></tr></thead>
         <tbody>
           {pontos.map((p, i) => (
             <tr key={i}><td>{p.titulo ?? p.rotulo}</td><td>{formatar(p.valor)}</td></tr>

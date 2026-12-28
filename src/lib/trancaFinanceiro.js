@@ -68,11 +68,8 @@ export function semCusto(carro) {
 // Trancado o valor não vem, então `custo_informado` é o que diz que já existe.
 export const pedeCustoNaVenda = (carro) => !carro?.custo_informado && !(Number(carro?.purchase_price) > 0);
 
-// Relatórios pedidos com a área trancada: o banco ainda pode estar aberto (o
+// Relatório pedido com a área trancada: o banco ainda pode estar aberto (o
 // trancar vai depois da tela, ou não chegou), então os valores saem aqui também.
-export const anuncioSemCusto = (linha) => ({
-  ...linha, lucro: 0, vendas_com_custo: 0, lucro_apos_anuncio: null,
-});
 export const desempenhoSemCusto = (linha) => ({ ...linha, purchase_price: null, margem: null });
 
 // Para o banco, zero ou menos é "apague", então vale como o campo vazio.

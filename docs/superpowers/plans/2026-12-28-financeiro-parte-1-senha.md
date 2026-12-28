@@ -412,7 +412,7 @@ Cada passo em produção precisa do ok do João na hora. Ordem ajustada pela rev
   - O Postgres registra o texto do comando que falha, mas não os valores enviados pelo site (`log_parameter_max_length_on_error = 0`).
   - A tabela de histórico de migrações parou em abril, então ela não diz o que já foi aplicado.
   - **Push na `main` publica o site sozinho** (Vercel). Só juntar no Step 6.
-  - Outra sessão prepara a `142_anuncios_painel.sql` e mexe em `Anuncios.jsx`. A 142 entra depois da 141. Quem publicar por último junta a tela.
+  - Às 13h37 a tela nova de Anúncios e a `142_anuncios_painel.sql` foram publicadas por outra sessão, **antes** da 141. Já estão juntas neste ramo. A `ligar_venda` da 142 trocaria o custo guardado depois da 141, então a `143_ligar_venda_custo_guardado.sql` corrige e entra na mesma hora.
 
   O que foi conferido:
   - A 139 é a última migração aplicada, e `pgcrypto` está no schema `extensions`.
@@ -426,7 +426,7 @@ Cada passo em produção precisa do ok do João na hora. Ordem ajustada pela rev
 
 - [ ] **Step 3: Publicar `emitir-nf` e `admin-metrics`.** Tudo continua como hoje.
 
-- [ ] **Step 4: Aplicar 140 e 141,** com `set lock_timeout = '5s'`. Sem senha definida, nada tranca. Conferir: mesma quantidade e soma em `carros_custo`; nenhum `purchase_price` ou `purchase_notes` preenchido em `cars`; `custo_informado` igual à contagem de `valor > 0`. Daqui até o Step 6 o CRM antigo mostra o valor de compra vazio, e uma observação digitada nele substitui a guardada: fazer em seguida, fora do horário de movimento.
+- [ ] **Step 4: Aplicar 140, 141 e 143, nesta ordem e em seguida,** com `set lock_timeout = '5s'`. Sem senha definida, nada tranca. Conferir: mesma quantidade e soma em `carros_custo`; nenhum `purchase_price` ou `purchase_notes` preenchido em `cars`; `custo_informado` igual à contagem de `valor > 0`. Daqui até o Step 6 o CRM antigo mostra o valor de compra vazio, e uma observação digitada nele substitui a guardada: fazer em seguida, fora do horário de movimento.
 
 - [ ] **Step 5: Conferir no navegador, local,** com uma conta de teste indicada pelo João e uma senha criada no `/admin`, em tela de computador e de celular:
   - loja sem senha, e loja com verificação em duas etapas: os custos aparecem depois do login;
@@ -444,7 +444,7 @@ Cada passo em produção precisa do ok do João na hora. Ordem ajustada pela rev
 **Para voltar atrás, nesta ordem:**
 1. `delete from public.financeiro_acesso` abre todas as lojas (com `where user_id = '<loja>'`, só uma). A equipe volta a ver os custos: avisar os donos.
 2. Voltar o site antigo.
-3. Rodar o SQL do fim da 141, com os blocos da 139, da 112 e da 131.
+3. Rodar o SQL do fim da 141, com os blocos da 139, da 112, da 131 e a seção 4 da 142.
 4. Pedir às lojas que recarreguem o CRM.
 
 Nunca voltar o banco com o site novo no ar: as vendas deixariam de entrar no caixa.

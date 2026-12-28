@@ -5,8 +5,8 @@
 //
 // O esqueleto do Supabase é criado aqui: auth.users, auth.mfa_factors,
 // auth.uid(), auth.jwt(), os papéis, o pgcrypto no schema extensions e as
-// tabelas mínimas que as views leem. A 064, a 065, a 088, a 140 e a 141 entram
-// inteiras.
+// tabelas mínimas que as views leem. A 064, a 065, a 088, a 140, a 141 e a 143
+// entram inteiras; da 142, o que não é o painel.
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { readFileSync } from 'node:fs';
@@ -18,6 +18,16 @@ const m065 = ler('065_despesas_fixas.sql');
 const m140 = ler('140_senha_do_financeiro.sql');
 const m088 = ler('088_troca_nao_derruba_venda.sql');
 const m141 = ler('141_custo_protegido.sql');
+const m142 = ler('142_anuncios_painel.sql');
+const m143 = ler('143_ligar_venda_custo_guardado.sql');
+// Um pedaço de uma migração, tirado do próprio arquivo.
+const trecho = (sql, de, ate) => {
+  const inicio = sql.indexOf(de);
+  const fim = ate ? sql.indexOf(ate, inicio) : sql.length;
+  assert.ok(inicio >= 0 && fim > inicio, `não achei o bloco "${de}"`);
+  return sql.slice(inicio, fim);
+};
+const ligarVendaDa142 = trecho(m142, '-- ── 4. Ligar a venda', '\ncommit;');
 // O gatilho da troca nasceu na 079; a 088 só trocou a função.
 const gatilhoTroca = ler('079_veiculo_da_troca.sql').match(/create trigger trg_veiculo_da_troca[^;]+;/)[0];
 
@@ -81,7 +91,8 @@ await db.exec(`
   );
   create table public.leads (
     id uuid primary key default gen_random_uuid(), user_id uuid, phone text, status text,
-    qualificado_em timestamptz, sold_car_id uuid references public.cars(id), car_id uuid
+    qualificado_em timestamptz, qualificado_por text, sold_car_id uuid references public.cars(id), car_id uuid,
+    sold_at timestamptz, updated_at timestamptz not null default now()
   );
   create table public.ad_referrals (
     user_id uuid, source_id text, source_type text, headline text,
@@ -158,8 +169,13 @@ await db.exec(`
     ('${CARRO_SEM_CUSTO}', '${A}', 'Ford', 'Ka', 2017, 40000, 'available', null, null, null, null);
   insert into public.company_settings (user_id) values ('${A}');
 `);
+// Na produção a 142 chegou antes da 141.
+await db.exec(trecho(m142, '-- ── 1. Quem comprou', '-- ── 3. O painel'));
+await db.exec(ligarVendaDa142);
 await db.exec(m141);
 await db.exec(m141);
+await db.exec(m143);
+await db.exec(m143);
 
 // Roda `fn` como o PostgREST rodaria: papel + claims do JWT.
 const como = async (papel, claims, fn) => {
@@ -730,14 +746,62 @@ await caso('base da nota: muda com o Financeiro aberto, na loja sem senha e pelo
     um(`select has_function_privilege('public.company_settings_guarda_base()', 'execute') p`))).p, false);
 });
 
+// ── Ligar a venda ao cliente (tela de Anúncios) ─────────────────────────────
+const ligarVenda = (uid, sid, carId, leadId, custo) =>
+  sessao(uid, sid, () => q(`select public.ligar_venda($1, $2, $3)`, [carId, leadId, custo]));
+const vendido = (uid, sid, extra = {}) =>
+  cadastrar(uid, sid, { status: 'sold', sold_price: 60000, sold_at: '2026-12-10T00:00:00Z', ...extra });
+
+await caso('ligar a venda preenche o custo que falta e nunca troca o guardado', async () => {
+  // Trancada, aberta e loja sem senha: a mesma regra nas três.
+  const situacoes = {
+    trancada: [A, S1, trancar, false],
+    aberta: [A, S1, abrir, true],
+    'loja sem senha': [B, SB, () => {}, true],
+  };
+  for (const [nome, [uid, sid, preparar, esperado]] of Object.entries(situacoes)) {
+    await preparar();
+    assert.equal(await liberado(uid, sid), esperado, nome);
+    const semCusto = await vendido(uid, sid, { purchase_price: null });
+    const comCusto = await vendido(uid, sid, { purchase_price: 48000, purchase_notes: 'nota' });
+
+    await ligarVenda(uid, sid, semCusto.id, null, 41000);
+    assert.equal((await custoDe(semCusto.id)).valor, 41000, `${nome}: preenche`);
+    assert.equal((await carro(semCusto.id)).custo_informado, true, nome);
+
+    await ligarVenda(uid, sid, comCusto.id, null, 1);
+    assert.deepEqual(await custoDe(comCusto.id), { valor: 48000, observacoes: 'nota' }, `${nome}: não troca`);
+    // Sem custo digitado, o guardado também fica.
+    await ligarVenda(uid, sid, comCusto.id, null, null);
+    assert.deepEqual(await custoDe(comCusto.id), { valor: 48000, observacoes: 'nota' }, `${nome}: não apaga`);
+
+    const c = await carro(comCusto.id);
+    assert.deepEqual([c.purchase_price, c.purchase_notes, c.comprador_sem_cadastro], [null, null, true], nome);
+  }
+  await trancar();
+});
+
+await caso('ligar a venda marca o cliente, e não alcança carro nem cliente de outra loja', async () => {
+  const meu = await vendido(A, S1, { purchase_price: null });
+  const [cliente] = await sessao(A, S1, () =>
+    q(`insert into public.leads (id, user_id, phone, status) values (gen_random_uuid(), $1, '11999990000', 'novo') returning id`, [A]));
+  const [alheio] = await sessao(B, SB, () =>
+    q(`insert into public.leads (id, user_id, phone, status) values (gen_random_uuid(), $1, '11999990001', 'novo') returning id`, [B]));
+
+  await assert.rejects(ligarVenda(B, SB, meu.id, null, 41000), { message: 'Venda não encontrada.' });
+  await assert.rejects(ligarVenda(A, S1, meu.id, alheio.id, 41000), { message: 'Cliente não encontrado.' });
+  assert.equal((await carro(meu.id)).custo_informado, false);
+
+  await ligarVenda(A, S1, meu.id, cliente.id, 41000);
+  const lead = await um(`select status, sold_car_id, qualificado_por from public.leads where id = $1`, [cliente.id]);
+  assert.deepEqual(lead, { status: 'vendido', sold_car_id: meu.id, qualificado_por: 'venda' });
+  const p = await um(`select has_function_privilege('anon', 'public.ligar_venda(uuid,uuid,numeric)', 'execute') anon,
+    has_function_privilege('authenticated', 'public.ligar_venda(uuid,uuid,numeric)', 'execute') loja`);
+  assert.deepEqual(p, { anon: false, loja: true });
+});
+
 await caso('voltar atrás como está escrito na 141, e aplicar a 141 de novo', async () => {
   // O SQL sai dos próprios arquivos: se o comentário mudar, é o novo que roda.
-  const trecho = (sql, de, ate) => {
-    const inicio = sql.indexOf(de);
-    const fim = ate ? sql.indexOf(ate, inicio) : sql.length;
-    assert.ok(inicio >= 0 && fim > inicio, `não achei o bloco "${de}"`);
-    return sql.slice(inicio, fim);
-  };
   const volta = trecho(m141, '-- ── Para voltar atrás').split('\n')
     .filter((l) => l.startsWith('--   ')).map((l) => l.slice(5)).join('\n');
   const [antes, depois, ...resto] = volta.split(/^-- Aqui, rodar de novo:(?:.*\n--)*.*\n/m);
@@ -748,6 +812,7 @@ await caso('voltar atrás como está escrito na 141, e aplicar a 141 de novo', a
     trecho(ler('139_funil_qualificado.sql'), '-- ── 7. Relatório por anúncio', '\ncommit;'),
     trecho(ler('112_nf_campos_fiscais.sql'), '-- ── Quem está pronto para emitir'),
     trecho(ler('131_fechar_portas_abertas.sql'), '-- ── 3. vendas_prontas_para_nf', '-- ── 4.'),
+    ligarVendaDa142,
   ];
 
   const guardado = () => um(`select count(valor)::int custos, sum(valor)::float8 total,
