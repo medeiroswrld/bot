@@ -2196,9 +2196,18 @@ export const AppProvider = ({ children }) => {
 
     const channel = supabase
       .channel(`realtime-crm-${userId}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'leads', filter: `user_id=eq.${userId}` }, () => {
-        // Re-busca para obter o join com cars
-        fetchLeads(userId);
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'leads', filter: `user_id=eq.${userId}` }, async (payload) => {
+        // Busca SÓ o lead que chegou (o aviso não traz o carro, que vem de
+        // outra tabela). Antes, cada lead novo recarregava a lista inteira —
+        // milhares de linhas a cada cliente que o assistente cadastrava.
+        const { data, error } = await supabase
+          .from('leads')
+          .select('*, cars!car_id ( brand, model, version )')
+          .eq('id', payload.new.id)
+          .maybeSingle();
+        // Se a busca falhar, cai na recarga completa: lento, mas não perde o lead.
+        if (error || !data) { fetchLeads(userId); return; }
+        setLeads(prev => (prev.some(l => l.id === data.id) ? prev : [mapearLead(data), ...prev]));
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'leads', filter: `user_id=eq.${userId}` }, (payload) => {
         setLeads(prev => prev.map(l => l.id === payload.new.id ? { ...l, ...mapLeadRaw(payload.new) } : l));
