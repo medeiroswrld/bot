@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
 import { useAppContext } from '../context/AppContext.jsx';
 import { supabase } from '../lib/supabase.js';
-import { NOME_DO_CANAL, canalCaido } from '../lib/canalCaido.js';
+import { NOME_DO_CANAL, canalCaido, tokenDoInstagramDesde } from '../lib/canalCaido.js';
 
 // Faixa no topo do sistema quando um canal parou de entregar mensagens.
 // A regra do que conta como "parou" está em lib/canalCaido.js.
@@ -29,6 +29,9 @@ const AvisoCanal = () => {
   // Só pergunta pelos canais que a loja conectou.
   const temInstagram = Boolean(companySettings?.ig_user_id);
   const temMessenger = Boolean(companySettings?.fb_page_id);
+  // Quando o Instagram foi conectado pela última vez. Muda assim que a loja
+  // reconecta, e aí o aviso reconfere na hora (está nas dependências abaixo).
+  const igTokenDesde = tokenDoInstagramDesde(companySettings?.ig_token_expira_em);
 
   useEffect(() => {
     if (!user?.id) return undefined;
@@ -53,7 +56,7 @@ const AvisoCanal = () => {
           .limit(QUANTAS);
         // Erro na consulta não vira aviso: melhor calar do que alarmar à toa.
         if (error) continue;
-        const r = canalCaido(data ?? []);
+        const r = canalCaido(data ?? [], canal === 'instagram' ? igTokenDesde : null);
         if (r) achados.push({ canal, ...r });
       }
       if (vivo) setCaidos(achados);
@@ -62,7 +65,7 @@ const AvisoCanal = () => {
     conferir();
     const t = setInterval(conferir, A_CADA_MS);
     return () => { vivo = false; clearInterval(t); };
-  }, [user?.id, temInstagram, temMessenger]);
+  }, [user?.id, temInstagram, temMessenger, igTokenDesde]);
 
   if (caidos.length === 0) return null;
 

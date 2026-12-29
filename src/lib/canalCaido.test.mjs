@@ -1,6 +1,6 @@
 // node src/lib/canalCaido.test.mjs
 import assert from 'node:assert/strict';
-import { canalCaido, ehFalhaDeToken } from './canalCaido.js';
+import { canalCaido, ehFalhaDeToken, tokenDoInstagramDesde } from './canalCaido.js';
 
 let ok = 0;
 const caso = (nome, fn) => {
@@ -60,6 +60,36 @@ caso('reconhece os textos de token da Meta e ignora outros motivos', () => {
   assert.equal(ehFalhaDeToken('Error validating access token: Session has expired'), true);
   assert.equal(ehFalhaDeToken('(#131047) Re-engagement message: fora da janela de 24h'), false);
   assert.equal(ehFalhaDeToken(null), false);
+});
+
+caso('reconectou depois das falhas: o aviso some sem esperar um envio dar certo', () => {
+  const falhas = [msg(1, 'failed', 'c1', TOKEN), msg(2, 'failed', 'c2', TOKEN), msg(3, 'failed', 'c1', TOKEN)];
+  assert.notEqual(canalCaido(falhas), null);
+  assert.equal(canalCaido(falhas, new Date(Date.UTC(2026, 11, 22, 21, 0)).toISOString()), null);
+});
+
+caso('reconectou e voltou a falhar três vezes: o aviso volta, contando só as falhas novas', () => {
+  const r = canalCaido([
+    msg(1, 'failed', 'c1', TOKEN), msg(2, 'failed', 'c2', TOKEN), msg(3, 'failed', 'c1', TOKEN),
+    msg(10, 'failed', 'c1', TOKEN), msg(11, 'failed', 'c1', TOKEN),
+  ], msg(5, 'x').created_at);
+  assert.equal(r.falhas, 3);
+  assert.equal(r.desde, msg(3, 'failed').created_at);
+});
+
+caso('uma falha solta logo depois de reconectar não derruba o canal', () => {
+  assert.equal(canalCaido([msg(1, 'failed', 'c1', TOKEN), msg(9, 'failed', 'c1', TOKEN), msg(10, 'failed', 'c1', TOKEN)], msg(5, 'x').created_at), null);
+});
+
+caso('data de conexão inválida é ignorada, não esconde o aviso', () => {
+  const falhas = [msg(1, 'failed', 'c1', TOKEN), msg(2, 'failed', 'c2', TOKEN), msg(3, 'failed', 'c1', TOKEN)];
+  assert.notEqual(canalCaido(falhas, 'lixo'), null);
+});
+
+caso('token do Instagram: emitido 60 dias antes do vencimento', () => {
+  assert.equal(tokenDoInstagramDesde('2027-02-27T13:30:16.000Z'), '2026-12-29T13:30:16.000Z');
+  assert.equal(tokenDoInstagramDesde(null), null);
+  assert.equal(tokenDoInstagramDesde('lixo'), null);
 });
 
 console.log(`\n${ok} casos ok`);

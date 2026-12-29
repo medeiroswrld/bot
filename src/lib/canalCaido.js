@@ -21,14 +21,34 @@ export const MINIMO_DE_FALHAS = 3;
 
 // "Invalid OAuth access token", código 190 da Meta e HTTP 401: token vencido,
 // revogado ou malformado. É o que se resolve reconectando o canal.
+// O token do Instagram vale 60 dias a partir da conexão (ou da renovação), e a
+// loja só guarda o vencimento. Daí sai, de trás para frente, quando ele foi
+// emitido. A Meta às vezes dá segundos a menos que 60 dias; o erro é de no
+// máximo um minuto para trás, e uma falha solta nesse minuto não derruba
+// ninguém (a regra pede três seguidas).
+const VALIDADE_DO_TOKEN_IG_MS = 60 * 24 * 60 * 60 * 1000;
+export const tokenDoInstagramDesde = (expiraEm) => {
+  const fim = new Date(expiraEm ?? '').getTime();
+  return Number.isNaN(fim) ? null : new Date(fim - VALIDADE_DO_TOKEN_IG_MS).toISOString();
+};
+
 export const ehFalhaDeToken = (erro) => /oauth|access token|\b190\b|http 401/i.test(erro ?? '');
 
 /**
  * `enviadas`: as mensagens ENVIADAS num canal, da mais nova para a mais antiga,
  * cada uma `{ created_at, wa_status, wa_error, conversation_id }`.
  * Devolve `null` se o canal está bem, ou `{ desde, falhas, token }`.
+ *
+ * `tokenNovoEm` (opcional): quando o canal foi conectado de novo. Falha de
+ * antes disso é do token velho e não conta — sem isso o aviso continuava na
+ * tela depois de a loja reconectar, até o próximo cliente escrever e o envio
+ * dar certo, e parecia que reconectar não tinha adiantado.
  */
-export const canalCaido = (enviadas) => {
+export const canalCaido = (enviadas, tokenNovoEm = null) => {
+  if (tokenNovoEm) {
+    const corte = new Date(tokenNovoEm).getTime();
+    if (!Number.isNaN(corte)) enviadas = enviadas.filter((m) => new Date(m.created_at).getTime() > corte);
+  }
   let n = 0;
   while (n < enviadas.length && enviadas[n].wa_status === 'failed') n++;
   if (n < MINIMO_DE_FALHAS) return null;
